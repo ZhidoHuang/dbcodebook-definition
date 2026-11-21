@@ -8,10 +8,10 @@
 - 普通表按ID连接，同时检查个人—时期唯一；插补表另带`RowIndex`、`v_imputation_`，不得当普通个人表去重。
 
 - 普通CSV为`raw_data.csv`，退出访谈可独立导出为`raw_data_KLoSA_Exit.csv`，插补为`raw_data_KLoSA_Imputation.csv`。按字典来源文件核对列归属；兼容Exit仍在普通CSV中的旧包。
-- 字典六列为`Easy label`、`Base_Variable`、`Wave`、`Variable`、`File type`、`newname`。
+- 当前字典五列为`Easy label`、`Base_Variable`、`Variable`、`File type`、`newname`；旧包兼容在`Base_Variable`与`Variable`之间单列`Wave`的六列格式。
 - `Base_Variable`批量选择会展开并改变别名，因此当前固定选择须采用网页已经确认的具体`wXX`字段身份，不能凭变量命名自行猜出各期来源。
 
 Core、str、Light、Exit及Imputation的对象与覆盖分别核实；同名字段不证明同一版本或同一对象。具体教育、年龄、婚姻等含义由当期材料与主题方案确定，不由本接口代定。
 
-- 当前完整生成仅接普通个人表，插补包仅支持结构校验；具体接口边界见[数据库差异说明](workflow.md)。
+- 当前完整生成接收身份唯一的个人—时期表；普通及Exit来源的接口边界和插补包支持范围见[数据库差异说明](workflow.md)。
 - 目录、搜索和逐期详情使用[固定来源读取入口](../../rules/stages/01-source-plan.md#网页取证固定入口)，保持显式语言。

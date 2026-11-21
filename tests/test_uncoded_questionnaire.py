@@ -38,12 +38,21 @@ def copy_text():
 
 class UncodedTests(unittest.TestCase):
     def check_both(self, text, record, good):
-        errors = questionnaire_copy_errors({'questionnaire':read_questionnaire_copy(text)},record)
+        try:
+            errors = questionnaire_copy_errors({'questionnaire':read_questionnaire_copy(text)},record)
+        except ValueError:
+            if good: raise
+            errors = ['invalid scoped reference']
         self.assertEqual(not errors, good, errors)
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder)
             (p/'definition_search_record.json').write_text(json.dumps(record,ensure_ascii=False),encoding='utf-8')
-            (p/'note.md').write_text(markup(text),encoding='utf-8')
+            try:
+                rendered = markup(text)
+            except ValueError:
+                if good: raise
+                return  # Invalid scoped declarations are rejected before rendering.
+            (p/'note.md').write_text(rendered,encoding='utf-8')
             if good:
                 validate_questionnaire_rendering(p,p,'note.md')
             else:
@@ -110,10 +119,79 @@ class UncodedTests(unittest.TestCase):
                 if old is None: source_checker.LOCAL_EVIDENCE_ROOTS.pop('CHARLS',None)
                 else: source_checker.LOCAL_EVIDENCE_ROOTS['CHARLS']=old
 
+    def test_scoped_uncoded_shared_options(self):
+        r=fixture();a=r['questionnaire_evidence'][0]
+        a['uncoded_options']['selection']='single'
+        b=copy.deepcopy(a);b.update(evidence_id='q3',question_id='Q003',question_text='Another original.')
+        b['display']['question_text']='您还拥有哪些物品？'
+        r['questionnaire_evidence'].append(b)
+        text=copy_text()+'Q003 的选项与 Q001 相同。\n\n#### Q003\n您还拥有哪些物品？\n'
+        self.check_both(text,r,True)
+        for bad in [text.replace('- 苹果','- 橙子'),text.replace('- None 没有\n',''),
+                    text.replace('- 苹果\n- None 没有','- None 没有\n- 苹果'),
+                    text.replace('Q003 的选项与 Q001','Q003 的选项与 Q999')]:
+            with self.subTest(bad=bad): self.check_both(bad,r,False)
+        changed=copy.deepcopy(r);changed['questionnaire_evidence'][1]['display']['options'][0]['label']='橙子'
+        self.check_both(text,changed,False)
+        for change in (lambda q:q.pop('uncoded_options'),
+                       lambda q:q['uncoded_options'].update(selection='multiple'),
+                       lambda q:q['display']['options'].pop()):
+            changed=copy.deepcopy(r);change(changed['questionnaire_evidence'][0])
+            self.check_both(text,changed,False)
+        # The reference cannot borrow another period's or module's first question.
+        self.check_both(text.replace('#### Q003','### 2013 年\n问卷说明。\n\n#### Q003'),r,False)
+        moved=copy.deepcopy(r);moved['questionnaire_evidence'][0]['periods']=['2013']
+        self.check_both(text,moved,False)
+        grouped=('## 问卷\n### 甲组\n#### 2011 年\n##### 问卷设计\n说明。\n'
+                 '##### Q001\n您拥有下列物品吗？\n- 苹果\n- None 没有\n'
+                 'Q003 的选项与 Q001 相同。\n'
+                 '### 乙组\n#### 2011 年\n##### 问卷设计\n说明。\n'
+                 '##### Q003\n您还拥有哪些物品？\n')
+        self.check_both(grouped,r,False)
+        jumping=copy.deepcopy(r);jumping['questionnaire_evidence'][1].update(
+            skip_logic_status='recorded',skip_logic=[{'when':'item_a','destination':'Q009'}])
+        self.check_both(text,jumping,False)
+
     def test_ordinary_codes_unchanged(self):
         item=fixture()['questionnaire_evidence'][0];item.pop('uncoded_options')
         self.assertEqual(original_option_comparison(item,[{'value':'01','label':'是'},
                          {'value':'2','label':'否'}]),['01 是','2 否'])
+
+    def test_following_uncoded_options_compare_each_target(self):
+        r=fixture();a=r['questionnaire_evidence'][0]
+        a['uncoded_options']['selection']='single'
+        for qid,stem in [('Q003','您还拥有哪些物品？'),('Q009','另一处拥有哪些物品？')]:
+            later=copy.deepcopy(a)
+            later.update(evidence_id=qid,question_id=qid,question_text='Another original.')
+            later['display']['question_text']=stem
+            r['questionnaire_evidence'].append(later)
+        short='下列题目选项与 Q001 相同。'
+        text=copy_text()+short+'\n\n#### Q003\n您还拥有哪些物品？\n\n#### Q009\n另一处拥有哪些物品？\n'
+        self.check_both(text,r,True)
+        self.assertEqual(markup(text).count(short),1)
+        for target in (1,2):
+            for change in ('label','count','order','selection','codes','uncoded_evidence','jump'):
+                changed=copy.deepcopy(r);q=changed['questionnaire_evidence'][target]
+                if change=='label': q['display']['options'][0]['label']='橙子'
+                elif change=='count':
+                    q['options'].pop();q['display']['options'].pop()
+                elif change=='order':
+                    q['options'].reverse();q['display']['options'].reverse()
+                elif change=='selection': q['uncoded_options']['selection']='multiple'
+                elif change=='codes': q['options'][0]['original_code']='1'
+                elif change=='uncoded_evidence': q['uncoded_options']['evidence']=''
+                else: q.update(skip_logic_status='recorded',skip_logic=[{'when':'item_a','destination':'Q099'}])
+                with self.subTest(target=target,change=change): self.check_both(text,changed,False)
+        for bad in (text.replace('Q001 相同','Q009 相同'),
+                    text.replace('- 苹果\n- None 没有\n',''),
+                    text.replace('#### Q003','### 2013 年\n问卷说明。\n\n#### Q003')):
+            self.check_both(bad,r,False)
+        # A distinct later set keeps its own rows and the named subset form.
+        partial=copy.deepcopy(r)
+        partial['questionnaire_evidence'][-1]['display']['options'][0]['label']='橙子'
+        explicit=text.replace(short,'Q003 的选项与 Q001 相同。')+'- 橙子\n- None 没有\n'
+        self.check_both(explicit,partial,True)
+        self.check_both(text,partial,False)
 
 
 if __name__=='__main__': unittest.main()

@@ -1094,9 +1094,41 @@ def validate_directory_entries(directories, database, local_evidence=None):
     return directory_paths
 
 
+def validate_charls_period_mapping(record: dict, database: str) -> dict | None:
+    mapping = record.get("analysis_period_mapping")
+    if mapping is None:
+        return None
+    if (database.upper() != "CHARLS" or str(record.get("database", "")).upper() != "CHARLS"
+            or record.get("analysis_unit", "person_period") != "person_period"):
+        raise ValueError("analysis_period_mapping requires CHARLS person_period")
+    if not isinstance(mapping, dict) or set(mapping) != {"kind", "source_identity", "source_period", "year_column", "periods"}:
+        raise ValueError("Invalid analysis_period_mapping fields")
+    if mapping["kind"] != "charls_archival_interview_year" or mapping["source_identity"] != "iyear (sample information)":
+        raise ValueError("Invalid CHARLS archival interview-year source")
+    period, column, periods = mapping["source_period"], mapping["year_column"], mapping["periods"]
+    if (not isinstance(period, str) or not re.fullmatch(r"[0-9]{4}", period) or int(period) == 0
+            or not isinstance(column, str) or not column.strip()
+            or not isinstance(periods, list) or not periods
+            or any(not isinstance(x, str) or (not re.fullmatch(r"[0-9]{4}", x) or int(x) == 0) for x in periods)
+            or len(set(periods)) != len(periods)):
+        raise ValueError("Invalid CHARLS archival interview-year periods or alias")
+    matches = []
+    for group in record.get("source_groups", []):
+        aliases, identities = group.get("raw_variables", []), group.get("source_identities", [])
+        if len(aliases) != len(identities):
+            raise ValueError("source group identities and aliases differ")
+        for alias, identity in zip(aliases, identities):
+            if identity == mapping["source_identity"] or alias == column:
+                matches.append((alias, identity, group.get("periods", [])))
+    if len(matches) != 1 or matches[0][:2] != (column, mapping["source_identity"]) or period not in matches[0][2]:
+        raise ValueError("analysis_period_mapping does not match selected source, alias and archival period")
+    return mapping
+
+
 def analysis_identity_contract(record: dict | None, database: str) -> dict:
     """Only a source-record declaration can opt into CHARLS household rows."""
     record = record or {}
+    validate_charls_period_mapping(record, database)
     unit = record.get("analysis_unit", "person_period")
     keys = record.get("identity_keys")
     if unit == "person_period":
@@ -1163,6 +1195,7 @@ def validate_record(
     selection: list[str] | None = None,
 ) -> dict:
     record = load_json(record_path)
+    analysis_identity_contract(record, record.get("database", ""))
     topic_kind(record.get("topic_kind", "standard"))
     pre_download = selection is not None
     source = "" if pre_download else r_script_path.read_text(encoding="utf-8")

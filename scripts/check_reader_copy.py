@@ -13,7 +13,7 @@ from reference_format import reference_items, render_references
 from questionnaire_groups import period_keys, original_options, question_matches, question_identifiers, unverified_question_periods
 from questionnaire_groups import validate_shared_option_rows
 from questionnaire_groups import question_identity, validate_display_titles
-from questionnaire_display import original_option_comparison
+from questionnaire_display import original_option_comparison, validate_uncoded_reference, validate_following_option_evidence
 from questionnaire_display import validate_display_sequence, display_route_destination
 from questionnaire_display import (requires_questionnaire_display, display_question, display_answers, cross_period_options,
     shared_question_info, referenced_options, referenced_jump_options,
@@ -139,7 +139,7 @@ def number_criteria_cell_items(cell):
     )
 
 
-def criteria_blocks(text, *, number_cell_items=False):
+def criteria_blocks(text, *, number_cell_items=False, context="Criteria"):
     """Keep table cells structured; ordinary lines retain their existing format."""
     lines = text.splitlines()
     result, i = [], 0
@@ -152,7 +152,7 @@ def criteria_blocks(text, *, number_cell_items=False):
         if "|" in line and delimiters and all(re.fullmatch(r":?-{3,}:?", d) for d in delimiters):
             header = table_cells(line)
             if len(header) != len(delimiters):
-                raise ValueError("Criteria 表格表头与分隔行列数不同")
+                raise ValueError(f"{context} 表格表头与分隔行列数不同")
             align = ["center" if d.startswith(":") and d.endswith(":") else
                      "right" if d.endswith(":") else "left" for d in delimiters]
             rows = []
@@ -160,13 +160,26 @@ def criteria_blocks(text, *, number_cell_items=False):
             while i < len(lines) and lines[i].strip() and "|" in lines[i]:
                 row = table_cells(lines[i])
                 if len(row) != len(header):
-                    raise ValueError("Criteria 表格数据行与表头列数不同")
+                    raise ValueError(f"{context} 表格数据行与表头列数不同")
                 rows.append([number_criteria_cell_items(cell) for cell in row] if number_cell_items else row)
                 i += 1
             result.append(dict(type="table", header=header, rows=rows, align=align))
         else:
             result.append(dict(type="text", text=line))
             i += 1
+    return result
+
+
+def questionnaire_design_blocks(text):
+    result = []
+    for paragraph in re.split(r"\n[ \t]*\n", text):
+        first = True
+        for block in criteria_blocks(paragraph, context="问卷设计"):
+            if block["type"] == "text" and result and result[-1]["type"] == "text" and not first:
+                result[-1]["text"] += "\n" + block["text"]
+            else:
+                result.append(block)
+            first = False
     return result
 
 
@@ -568,12 +581,12 @@ def format_copy_categories(criteria, summary):
 
 
 def format_copy_abbreviations(result, terms):
-    """Project confirmed abbreviations into the assembled article's reading order."""
+    """Expand prose first, then trees without moving them in the article."""
     labels = {}
     for line in terms.splitlines():
         if not line.strip():
             continue
-        entry = re.fullmatch(r"- ([^|`\n]+?)（([A-Za-z0-9][A-Za-z0-9/-]*)）", line.strip())
+        entry = re.fullmatch(r"- ([^|`\n]+?)（([A-Za-z0-9][A-Za-z0-9α-ωΑ-Ω/×-]*)）", line.strip())
         if not entry or entry[2] in labels or entry[1] in labels.values():
             raise ValueError("术语每行填写一个唯一对应：- 中文名（缩写）")
         labels[entry[2]] = entry[1]
@@ -583,7 +596,8 @@ def format_copy_abbreviations(result, terms):
     ordered = sorted(labels, key=len, reverse=True)
     abbreviations = "|".join(map(re.escape, ordered))
     pairs = "|".join(
-        re.escape(labels[short]) + r"[ \t]*[（(][ \t]*" + re.escape(short) + r"[ \t]*[）)]"
+        re.escape(labels[short]) + r"[ \t]*[（(][ \t]*" + re.escape(short)
+        + r"(?:[；;][^（）()\n]*)?[ \t]*[）)]"
         for short in ordered
     )
     literals = (
@@ -591,28 +605,104 @@ def format_copy_abbreviations(result, terms):
         r"`+[^`\n]+`+|\[\[result:[A-Za-z][A-Za-z0-9_.]*\||"
         r"\[\[(?:meta|period):[^\n]+?\]\]|\[\[(?:component|relation):|\[[^\]\n]+\]\([^\n]*?\)|https?://[^\s<>]+"
     )
+    bare = re.compile(
+        rf"(?<![A-Za-z0-9_.-])(?:{abbreviations})(?![A-Za-z0-9_α-ωΑ-Ω-]|\.[A-Za-z0-9_])"
+    )
+    identifier = r"[A-Za-z0-9α-ωΑ-Ω_][A-Za-z0-9α-ωΑ-Ω_.-]*"
+    operand = r"[A-Za-z0-9α-ωΑ-Ω_\u3400-\u9fff][A-Za-z0-9α-ωΑ-Ω_.\u3400-\u9fff-]*"
+    expression = rf"{operand}(?:[ \t]*[/×÷*+−][ \t]*{operand})+"
+    qualified_alias = rf"[（(]{identifier}(?:[；;][^（）()\n]*)[）)]"
     token = re.compile(
-        rf"(?P<literal>{literals})|(?:{pairs})|"
-        rf"(?<![A-Za-z0-9_.-])(?:{abbreviations})(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])"
+        rf"(?P<literal>{literals})|(?P<pair>{pairs})|"
+        rf"(?P<compound>{expression}|{qualified_alias})|{bare.pattern}"
     )
     seen = set()
+
+    def require_defined(text, context, introduced=None):
+        other_terms = "|".join(re.escape(short) for short in ordered
+                               if short != introduced and not re.fullmatch(expression, short))
+        if not other_terms:
+            return
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9_.-])(?:{other_terms})(?![A-Za-z0-9_α-ωΑ-Ω-]|\.[A-Za-z0-9_])"
+        )
+        missing = list(dict.fromkeys(m[0] for m in pattern.finditer(text) if m[0] not in seen))
+        if missing:
+            raise ValueError(
+                f"首次缩写 {', '.join(missing)} 位于{context}“{text}”中；"
+                "请在自然叙述中先介绍全称与缩写，不能直接在组合内部插入全称"
+            )
 
     def replace(match):
         text = match[0]
         if match["literal"]:
             return text
-        short = text if text in labels else re.split(r"[（(]", text)[-1][:-1].strip()
+        if match["pair"]:
+            alias = re.search(r"[（(]([^（）()\n]*)[）)]$", text)
+            short, *qualifier = re.split(r"[；;]", alias[1].strip(), maxsplit=1)
+            short = short.strip()
+            if qualifier:
+                require_defined(qualifier[0], "限定说明", introduced=short)
+            suffix = f"（{qualifier[0]}）" if qualifier else ""
+        elif match["compound"] and text not in labels:
+            require_defined(text, "组合表达式")
+            return text
+        else:
+            short, suffix = text, ""
+        if re.fullmatch(expression, short):
+            require_defined(short, "组合缩写", introduced=short)
+            return short + suffix
         if short in seen:
-            return short
+            return short + suffix
+        require_defined(labels[short], "术语名称", introduced=short)
         seen.add(short)
+        if match["pair"] and qualifier:
+            return f"{labels[short]}（{short}；{qualifier[0]}）"
         return f"{labels[short]}（{short}）"
 
-    for field in ("summary", "definition_basis"):
-        result[field] = token.sub(replace, result[field])
+    # Keep raw tree spans so fences, labels, markers and whitespace stay in place.
+    # These are the same fenced and indented tree forms as summary_blocks().
+    summary_parts, prose = [], []
+    lines = result["summary"].splitlines(keepends=True)
+
+    def flush_prose():
+        if prose:
+            summary_parts.append((False, token.sub(replace, "".join(prose))))
+            prose.clear()
+
+    i = 0
+    while i < len(lines):
+        line = lines[i].rstrip("\r\n")
+        fence = re.fullmatch(r" {0,3}(`{3,}|~{3,})(?:(text|plaintext|tree)(?:[ \t]+([^\r\n]+?))?)?[ \t]*", line)
+        if fence:
+            flush_prose()
+            start, marker = i, fence[1]
+            i += 1
+            while i < len(lines) and not re.fullmatch(
+                    r" {0,3}" + re.escape(marker[0]) + "{" + str(len(marker)) + r",}[ \t]*",
+                    lines[i].rstrip("\r\n")):
+                i += 1
+            if i == len(lines):
+                raise ValueError("摘要代码树缺少结束围栏")
+            summary_parts.append((True, "".join(lines[start:i + 1])))
+        elif line.startswith("    "):
+            flush_prose()
+            start = i
+            while i < len(lines) and (lines[i].startswith("    ") or not lines[i].strip()):
+                i += 1
+            summary_parts.append((True, "".join(lines[start:i])))
+            continue
+        else:
+            prose.append(lines[i])
+        i += 1
+    flush_prose()
+
+    result["definition_basis"] = token.sub(replace, result["definition_basis"])
     for period in result.get("questionnaire", {}).values():
         design = period["design"]
         if not re.search(r"(?:题意概括|未取得完整原题的原因)\s*[:：]", design):
             period["design"] = token.sub(replace, design)
+        period["design_blocks"] = questionnaire_design_blocks(period["design"])
     for field in ("insight", "criteria_intro"):
         result[field] = token.sub(replace, result[field])
     for fields in result["criteria"].values():
@@ -620,6 +710,8 @@ def format_copy_abbreviations(result, terms):
             if field != "分类":
                 fields[field] = token.sub(replace, text)
     result["references"] = token.sub(replace, result["references"])
+    result["summary"] = "".join(token.sub(replace, text) if is_tree else text
+                                for is_tree, text in summary_parts)
 
 
 def read_copy(path, expected_vars=None, record=None, *, require_result_identity=False):
@@ -765,36 +857,60 @@ def read_questionnaire_copy(text):
         for question_id, content, group in question_blocks:
             question_identifiers(question_id)  # Validate explicit alias scopes before comparison.
             question = {"id": question_id, "text": "", "condition": "", "options": [], "instructions": []}
-            flows = re.findall(r"(?ms)^```(?:text)?[ \t]*\n(.*?)\n```[ \t]*$", content)
+            flows = []
+
+            def preserve_flow(match):
+                flows.append(match[1])
+                return f"\n\x00flow:{len(flows) - 1}\x00\n"
+
+            content = re.sub(r"(?ms)^```(?:text)?[ \t]*\n(.*?)\n```[ \t]*$", preserve_flow, content)
             if flows:
                 question["flows"] = flows
-                content = re.sub(r"(?ms)^```(?:text)?[ \t]*\n.*?\n```[ \t]*$", "", content)
             if group:
                 question["group"] = group
             text_lines = []
-            for line in content.splitlines():
-                line = line.strip()
-                if not line:
+            body = []
+            blocks = criteria_blocks(content, context="问卷")
+            for block in blocks:
+                if block["type"] == "table":
+                    body.append(block)
+                    continue
+                line = block["text"]
+                flow = re.fullmatch(r"\x00flow:([0-9]+)\x00", line)
+                if flow:
+                    body.append({"type": "flow", "text": flows[int(flow[1])]})
                     continue
                 if line.startswith("适用对象："):
                     if question["condition"]:
                         raise ValueError("重复的题目适用对象：" + question_id)
                     question["condition"] = line.removeprefix("适用对象：").strip()
+                    body.append({"type": "condition", "text": question["condition"]})
                 elif line.startswith(("各个时期的变量名：", "对应数据变量：", "原问卷变量名题号：")):
                     question.setdefault("notes", []).append(line)
+                    body.append({"type": "note", "text": line})
                 elif line.startswith("跳题说明："):
                     question["instructions"].append(line.removeprefix("跳题说明：").strip())
+                    body.append({"type": "instruction", "text": question["instructions"][-1]})
                 elif line.startswith("共同跳题（"):
                     question["instructions"].append(line)
+                    body.append({"type": "instruction", "text": line})
                 elif (re.search(r"(?:选项|跳题规则)与\s*[A-Za-z0-9_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*\s*相同。", re.sub(r"`([^`]+)`", r"\1", line))
                       or re.search(r"的选项设置相同，(?:(?:该范围内的后续题目|下列题目)不再逐一展开选项|后续题目仅列有跳转的选项)。", line)):
                     question["instructions"].append(line)
+                    body.append({"type": "instruction", "text": line})
                 elif line.startswith("- "):
                     option = re.split(r"\s*(?:→|->)\s*", line[2:], maxsplit=1)
                     question["options"].append({"text": option[0], "jump": "→ " + option[1] if len(option) > 1 else ""})
+                    body.append({"type": "option", **question["options"][-1]})
                 else:
                     text_lines.append(line)
+                    if body and body[-1]["type"] == "question":
+                        body[-1]["text"] += "\n" + line
+                    else:
+                        body.append({"type": "question", "text": line})
             question["text"] = "\n".join(text_lines)
+            if any(block["type"] == "table" for block in body):
+                question["body"] = body
             if not question["text"]:
                 raise ValueError("问卷缺少完整题文：" + question_id)
             questions.append(question)
@@ -815,14 +931,19 @@ def read_questionnaire_copy(text):
             shared_options, _ = shared_question_info(shared_text, question["id"], ids)
             if shared_options and question["options"]:
                 raise ValueError("共同选项与单题选项重复：" + question["id"])
-        periods[period] = {"label": label, "design_title": design_title, "design": design, "questions": questions}
+        periods[period] = {"label": label, "design_title": design_title, "design": design, "design_blocks": questionnaire_design_blocks(design), "questions": questions}
     if not periods:
         raise ValueError("问卷没有时期内容")
     return periods
 
 
 def questionnaire_text(period):
-    parts = [period["label"], period.get("design_title", "问卷设计"), period["design"]]
+    parts = [period["label"], period.get("design_title", "问卷设计")]
+    for block in period.get("design_blocks", questionnaire_design_blocks(period["design"])):
+        if block["type"] == "table":
+            parts.extend(["\t".join(block["header"]), *["\t".join(row) for row in block["rows"]]])
+        else:
+            parts.append(block["text"])
     if period.get("module"):
         parts.insert(0, period["module"])
     previous_group = None
@@ -831,6 +952,16 @@ def questionnaire_text(period):
         if group and group != previous_group:
             parts.append(group)
         previous_group = group
+        if "body" in question:
+            parts.append(question["id"])
+            for block in question["body"]:
+                if block["type"] == "table":
+                    parts.extend(["\t".join(block["header"]), *["\t".join(row) for row in block["rows"]]])
+                elif block["type"] == "condition":
+                    parts.append("（" + block["text"] + "）")
+                else:
+                    parts.append(block["text"] + block.get("jump", ""))
+            continue
         parts.extend([question["id"], question["text"]])
         parts.extend(question.get("notes", []))
         if question["condition"]:
@@ -839,6 +970,62 @@ def questionnaire_text(period):
         parts.extend(question["instructions"])
         parts.extend(question.get("flows", []))
     return "\n".join(parts)
+
+
+def questionnaire_tables(questionnaire):
+    """Keep cell boundaries and question ownership in addition to visible text."""
+    tables = []
+    for period, value in questionnaire.items():
+        for block in value.get("design_blocks", questionnaire_design_blocks(value["design"])):
+            if block["type"] == "table":
+                tables.append({"period": period, "question_id": None,
+                               "header": [normalized(cell) for cell in block["header"]],
+                               "rows": [[normalized(cell) for cell in row] for row in block["rows"]]})
+        for question in value["questions"]:
+            for block in question.get("body", []):
+                if block["type"] == "table":
+                    tables.append({"period": period, "question_id": question["id"],
+                                   "header": [normalized(cell) for cell in block["header"]],
+                                   "rows": [[normalized(cell) for cell in row] for row in block["rows"]]})
+    return tables
+
+
+def rendered_questionnaire_tables(markup):
+    tables = []
+    for period in Document(markup).root.find(lambda e: bool(e.attrs.get("data-raw-source-period"))):
+        question_id = None
+        design_tables = {id(table) for note in period.find(lambda e: e.attrs.get("data-summary-period-note") == "true")
+                         for table in note.find(lambda e: e.attrs.get("data-questionnaire-table") == "true")}
+        for element in period.find(lambda e: e.attrs.get("data-summary-question-id") == "true" or
+                                   e.attrs.get("data-questionnaire-table") == "true"):
+            if element.attrs.get("data-summary-question-id") == "true":
+                question_id = element.text().strip()
+                continue
+            is_design = id(element) in design_tables
+            if is_design:
+                if element.tag != "table" or element.attrs.get("data-questionnaire-design-table") != "true" or element.attrs.get("data-questionnaire-question-id"):
+                    raise ValueError("问卷设计表格归属不正确")
+                owner = None
+            else:
+                if (element.tag != "table" or not question_id or
+                    element.attrs.get("data-questionnaire-design-table") == "true" or
+                    element.attrs.get("data-questionnaire-question-id") != question_id):
+                    raise ValueError("问卷表格缺少所属题目或被移入其他题目")
+                owner = question_id
+            rows = list(element.find(lambda e: e.tag == "tr"))
+            cells = lambda row: [child for child in row.children if isinstance(child, Element) and child.tag in {"th", "td"}]
+            if not rows or not cells(rows[0]) or any(cell.tag != "th" for cell in cells(rows[0])):
+                raise ValueError("问卷表格缺少结构化表头")
+            header = [normalized(cell.text()) for cell in cells(rows[0])]
+            data = []
+            for row in rows[1:]:
+                row_cells = cells(row)
+                if len(row_cells) != len(header) or any(cell.tag != "td" for cell in row_cells):
+                    raise ValueError("问卷表格数据行与表头列数不同")
+                data.append([normalized(cell.text()) for cell in row_cells])
+            tables.append({"period": period.attrs["data-raw-source-period"], "question_id": owner,
+                           "header": header, "rows": data})
+    return tables
 
 
 def questionnaire_content(markup):
@@ -895,21 +1082,66 @@ def criteria_fields(markup):
                     raise ValueError("Criteria 表格包含未归入单元格的文字")
                 rows = []
                 accounted_cells = []
+                header = None
+                input_col = unit_col = None
+                pending = 0
+                span_value = span_unit = None
                 for row in tables[0].find(lambda e: e.tag == "tr"):
                     elements = [c for c in row.children if isinstance(c, Element) and c.tag in {"th", "td"}]
                     expected_tag = "th" if not rows else "td"
                     if not elements or any(c.tag != expected_tag for c in elements):
                         raise ValueError("Criteria 表格的表头或数据行结构不正确")
                     accounted_cells.extend(c.text() for c in elements)
-                    cells = [criteria_cell_text(c).replace("|", r"\|") for c in elements]
+                    if any("colspan" in c.attrs for c in elements):
+                        raise ValueError("Criteria 表格不支持 colspan")
+                    if header is None:
+                        if any("rowspan" in c.attrs for c in elements):
+                            raise ValueError("Criteria 表头不支持 rowspan")
+                        header = [criteria_cell_text(c) for c in elements]
+                        if header.count("官方原始变量") == 1:
+                            if header.count("输入（单位）") == 1:
+                                input_col = header.index("输入（单位）")
+                            elif header.count("输入") == 1 and header.count("单位") == 1:
+                                input_col, unit_col = header.index("输入"), header.index("单位")
+                        cells = header[:]
+                    else:
+                        cells = []
+                        active_span = pending > 0
+                        if active_span:
+                            pending -= 1
+                        for c in elements:
+                            if active_span and len(cells) == input_col:
+                                cells.append(span_value)
+                            col = len(cells)
+                            value = criteria_cell_text(c)
+                            if "rowspan" in c.attrs:
+                                raw_span = c.attrs["rowspan"] or ""
+                                if (col != input_col or active_span or not re.fullmatch(r"[2-9][0-9]*|1[0-9]+", raw_span)
+                                        or not value.strip()):
+                                    raise ValueError("Criteria 表格 rowspan 不合法")
+                                pending = int(raw_span) - 1
+                                span_value = value
+                            cells.append(value)
+                        if active_span and len(cells) == input_col:
+                            cells.append(span_value)
+                        if len(cells) != len(header):
+                            raise ValueError("Criteria 表格数据行列数不正确")
+                        if unit_col is not None:
+                            if active_span and cells[unit_col] != span_unit:
+                                raise ValueError("Criteria 来源表合并的单位不一致")
+                            if not active_span and pending:
+                                span_unit = cells[unit_col]
+                    cells = [c.replace("|", r"\|") for c in cells]
                     rows.append("| " + " | ".join(cells) + " |")
+                if pending:
+                    raise ValueError("Criteria 表格 rowspan 超出数据行")
                 if normalized(tables[0].text()) != normalized("".join(accounted_cells)):
                     raise ValueError("Criteria 表格包含未归入单元格的文字")
                 if not rows:
                     raise ValueError("Criteria 表格缺少表头")
                 count = len(table_cells(rows[0]))
                 rows.insert(1, "| " + " | ".join(["---"] * count) + " |")
-                fields[current] += "\n".join(rows) + "\n"
+                fields[current] += "\n".join(rows) + "\n\n"
             else:
                 fields[current] += element.text() + "\n"
             accounted.append(element.text())
@@ -975,6 +1207,14 @@ def compare_content(copy, actual, *, source=False):
     if "questionnaire" in copy:
         rendered = actual.get("questionnaire", {})
         if isinstance(rendered, str):
+            actual_tables = rendered_questionnaire_tables(rendered)
+        elif "questionnaire_tables" in actual:
+            actual_tables = actual["questionnaire_tables"]
+        else:
+            actual_tables = questionnaire_tables(rendered)
+        if questionnaire_tables(copy["questionnaire"]) != actual_tables:
+            raise ValueError("问卷表格的所属时期、题目、顺序或单元格与文案不一致")
+        if isinstance(rendered, str):
             rendered = questionnaire_content(rendered)
         if list(copy["questionnaire"]) != list(rendered):
             raise ValueError("问卷的时期或顺序与文案不一致")
@@ -1035,6 +1275,7 @@ def note_content(text, *, compact_module=False):
             "criteria_intro": intros[0].text() if intros else "",
             "summary_trees": rendered_summary_trees(summary),
             "tree_result_bindings": tree_result_bindings(summary),
+            "questionnaire_tables": rendered_questionnaire_tables(text),
             "questionnaire_flows": [e.text() for e in root.find(lambda e: e.attrs.get("data-questionnaire-flow") == "true")],
             "insight": "\n\n".join(e.text() for e in insight[0].find(
                 lambda e: "summary-insight-text" in e.attrs.get("class", "").split()))
@@ -1114,6 +1355,13 @@ def questionnaire_copy_errors(copy, record):
         errors.extend(unverified_question_periods(block["label"], [q["id"] for q in block["questions"]],
                                                  displayed_evidence, block.get("module", ""),
                                                  [x.get("period", "") for x in record.get("questionnaire_coverage", []) if x.get("status") != "not_applicable"]))
+        try:
+            validate_following_option_evidence(block["label"], block.get("module", ""),
+                [(q["display_id"], [o["text"] for o in q["options"]], "\n".join(q["instructions"])) for q in block["questions"]],
+                displayed_evidence, [x.get("period", "") for x in record.get("questionnaire_coverage", []) if x.get("status") != "not_applicable"],
+                identities={q["display_id"]: q["id"] for q in block["questions"]})
+        except ValueError as error:
+            errors.append(str(error))
     cross_periods = [(p["label"], [(q["id"], [o["text"] for o in q["options"]]) for q in p["questions"]], p["design"], p.get("module", ""))
                      for p in copy.get("questionnaire", {}).values()]
     for item in evidence:
@@ -1156,7 +1404,9 @@ def questionnaire_copy_errors(copy, record):
                 errors.append(f"{label}: incomplete or different question text")
             if text in normalized_evidence_text(matches[0]["design"]):
                 errors.append(f"{label}: question duplicated in design note")
-            visible = normalized_evidence_text(question["text"] + " " + question["condition"] + " " + matches[0]["design"] + " " + " ".join(question["instructions"]))
+            table_text = " ".join(cell for block in question.get("body", []) if block["type"] == "table"
+                                  for row in [block["header"], *block["rows"]] for cell in row)
+            visible = normalized_evidence_text(question["text"] + " " + question["condition"] + " " + matches[0]["design"] + " " + " ".join(question["instructions"]) + " " + table_text)
             for instruction in display_instructions:
                 if normalized_evidence_text(instruction) not in visible:
                     errors.append(f"{label}: missing display instruction")
@@ -1175,9 +1425,17 @@ def questionnaire_copy_errors(copy, record):
             except ValueError as error:
                 errors.append(f"{label}: {error}")
                 continue
-            if "uncoded_options" in item and (cross_options or referenced or shared_options):
+            if "uncoded_options" in item and (cross_options or shared_options):
                 errors.append(f"{label}: uncoded_options does not support shared or cross-period references")
                 continue
+            if "uncoded_options" in item and referenced:
+                try:
+                    validate_uncoded_reference(item, record, period, question["display_id"],
+                        [(q["display_id"], [o["text"] for o in q["options"]], "\n".join(q["instructions"]))
+                         for q in matches[0]["questions"]])
+                except ValueError as error:
+                    errors.append(f"{label}: {error}")
+                    continue
             if cross_options:
                 if options or referenced or shared_options:
                     errors.append(f"{label}: cross-period options repeated or ambiguous")

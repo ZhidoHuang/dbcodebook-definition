@@ -21,10 +21,16 @@ def block(label):
     return re.search(r'```markdown\n(.*?)\n```', text[start:], re.S)[1]
 
 questionnaire = block('分期问卷的展示格式')
-intro = block('前置跳题补零的写法')
-criteria = block('计算公式与计算条件的写法')
+# Compose a self-contained scenario from the current examples. The imputation
+# exception is a test case, not a general requirement for every reader copy.
+criteria = block('原始回答重新分类的写法').replace(
+    '#### 分类',
+    '② 2011 年，上游筛查符合条件时补零；任一题有困难时不补零。\n\n#### 分类',
+    1,
+)
+criteria += '\n\n' + block('已定义成分合计的写法')
 summary = '## 摘要导读\n\n本主题定义 **2** 个变量：①“**进食困难**”、②“**困难项目数**”。\n\n'
-document = summary + questionnaire + '\n\n' + intro + '\n\n' + criteria + '\n\n## 小book提示\n\n本主题没有需要单独提示的主题级边界\n'
+document = summary + questionnaire + '\n\n' + criteria + '\n\n## 小book提示\n\n本主题没有需要单独提示的主题级边界\n'
 q = read_questionnaire_copy(questionnaire)
 groups = list(q.values())
 assert [len(g['questions']) for g in groups] == [15, 4]
@@ -79,13 +85,24 @@ mutations = [
     ('- 2 没有', '- 2 不确定'),
 
     ('→ 跳至 DB004。', '→ 跳至 DB005。'),
-    ('DB001–DB015 的选项设置', 'DB001–DB016 的选项设置'),
-    ('DB001–DB015 的选项设置', 'DB001–DB014 的选项设置'),
-    ('DB001–DB015 的选项设置', 'DB002–DB015 的选项设置'),
+    ('下列题目选项与 DB001 相同。', '下列题目选项与 DB002 相同。'),
+    ('下列题目选项与 DB001 相同。', 'DB002–DB014 的选项设置相同，后续题目仅列有跳转的选项。'),
+    ('下列题目选项与 DB001 相同。', 'DB001–DB016 的选项设置相同，后续题目仅列有跳转的选项。'),
     ('2011 年', '2012 年'),
 ]
 for old, new in mutations:
     changed = questionnaire.replace('`', '').replace(old, new, 1)
+    assert changed != questionnaire.replace('`', ''), 'Mutation did not reach current example: ' + old
+    rejected(lambda: questionnaire_copy_errors({'questionnaire': read_questionnaire_copy(changed)}, record))
+
+# Keep the established range syntax and its range-specific failure coverage.
+short_reference = '下列题目选项与 DB001 相同。'
+range_reference = 'DB001–DB015 的选项设置相同，后续题目仅列有跳转的选项。'
+range_questionnaire = questionnaire.replace(short_reference, range_reference)
+assert not questionnaire_copy_errors({'questionnaire': read_questionnaire_copy(range_questionnaire)}, record)
+range_mutations = [('DB001–DB015', value) for value in ('DB001–DB016', 'DB001–DB014', 'DB002–DB015', 'DB015–DB001')]
+for old, new in range_mutations:
+    changed = range_questionnaire.replace(range_reference, range_reference.replace(old, new))
     rejected(lambda: questionnaire_copy_errors({'questionnaire': read_questionnaire_copy(changed)}, record))
 
 with tempfile.TemporaryDirectory() as temp:
@@ -135,14 +152,23 @@ definition_copy_check(note="note.md")
     assert '跳过 <code>DB001</code>' not in rendered
     assert '共同跳题（' not in rendered
     assert '的跳题规则与' not in rendered
+    visible_text = re.sub(r'<[^>]+>', '', rendered)
+    assert visible_text.count(short_reference) == 1
+    assert 'DB002、DB003' not in visible_text
     assert validate_note(path, note)['ok']
     assert validate_questionnaire_rendering(folder, folder, 'note.md')['rendered_question_periods'] == 19
+    range_rendered = rendered.replace(short_reference, range_reference)
+    assert range_rendered != rendered
+    note.write_text(range_rendered, encoding='utf-8')
+    assert validate_questionnaire_rendering(folder, folder, 'note.md')['rendered_question_periods'] == 19
+    for old, new in range_mutations:
+        changed = range_rendered.replace(range_reference, range_reference.replace(old, new))
+        assert changed != range_rendered
+        note.write_text(changed, encoding='utf-8')
+        rejected(lambda: validate_questionnaire_rendering(folder, folder, 'note.md'))
     for old, new in mutations[:-1]:
         def markup(value):
-            escaped = html.escape(value.removeprefix('- '), quote=False)
-            if '选项' in old:
-                return re.sub(r'DB\d{3}', lambda m: '<code>' + m[0] + '</code>', escaped)
-            return escaped
+            return html.escape(value.removeprefix('- '), quote=False)
         changed = rendered.replace(markup(old), markup(new), 1)
         assert changed != rendered, 'Mutation did not reach rendered text: ' + old
         note.write_text(changed, encoding='utf-8')

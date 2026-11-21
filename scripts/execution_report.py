@@ -68,6 +68,7 @@ FULL_DEFINITION_REVIEW_ROLES = {
 MAX_UNTRACKED_SECONDS = 60
 REVIEW_POLICY = "execution_first_v1"
 COMBINED_REVIEW_ROLE = "公开 R 复核"
+COPY_REVIEW_ROLE = "文案内容审核"
 
 
 def duration_text(seconds: float) -> str:
@@ -500,6 +501,8 @@ def validate_stage_review(report, role, required_inputs=None):
         bound = {Path(path): digest for path, digest in review["inputs"].items()}
         if any(bound.get(Path(path)) != digest for path, digest in expected.items()):
             raise ValueError("实际运行输入未绑定到本次审核：" + role)
+    if role == COPY_REVIEW_ROLE and (review.get("mode") != "independent" or not review.get("review_output")):
+        raise ValueError("文案内容审核需要独立代理和实际交付")
     if review.get("mode") == "isolated":
         if report.get("review_policy") == REVIEW_POLICY and role == COMBINED_REVIEW_ROLE:
             raise ValueError("定义逻辑与 R 实现需要独立复核，隔离自查不能替代")
@@ -561,7 +564,7 @@ def command_review_stage(args):
     reviews = report.setdefault("stage_reviews", {})
     if args.command == "review-start":
         scope = getattr(args, "r_scope", "full")
-        source_scope = "legacy" if args.role == "成品补充审核" else SOURCE_SCOPE
+        source_scope = "legacy" if args.role in {COPY_REVIEW_ROLE, "成品补充审核"} else SOURCE_SCOPE
         inputs = input_hashes(args.input, scope, source_scope)
         previous = reviews.get(args.role)
         if previous:

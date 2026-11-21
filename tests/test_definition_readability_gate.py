@@ -661,6 +661,36 @@ def main() -> int:
         review_output.write_text("independent reviewer conclusion", encoding="utf-8")
         review_input.write_text("changed evidence", encoding="utf-8")
         expect_failure(lambda: checker.validate_audit(formal, process, "025"), "输入已变化")
+        review_input.write_text("current evidence", encoding="utf-8")
+        copy_path = formal / "文案.md"
+        copy_existed = copy_path.exists()
+        copy_before = copy_path.read_bytes() if copy_existed else b""
+        if not copy_existed:
+            copy_path.write_text("synthetic approved reader copy", encoding="utf-8")
+        content_role = "文案内容审核"
+        content_review = {
+            **review, "inputs": input_hashes([copy_path]),
+            "evidence": "Synthetic pre-generation content review",
+        }
+        execution["stage_reviews"][content_role] = content_review
+        checker.write_json(execution_path, execution)
+        assert checker.validate_audit(formal, process, "025")["copy_content_review"]["role"] == content_role
+        checker.verify_existing_readiness(formal, process, "025")
+        content_review["evidence"] = "Updated content review conclusion"
+        checker.write_json(execution_path, execution)
+        expect_failure(lambda: checker.verify_existing_readiness(formal, process, "025"), "copy_content_review")
+        content_review["status"] = "blocked"
+        checker.write_json(execution_path, execution)
+        expect_failure(lambda: checker.validate_audit(formal, process, "025"), content_role)
+        content_review["status"] = "pass"
+        checker.write_json(execution_path, execution)
+        approved_copy = copy_path.read_bytes()
+        copy_path.write_bytes(approved_copy + b"\nchanged")
+        expect_failure(lambda: checker.publication_copy_review(process, formal), "输入已变化")
+        if copy_existed:
+            copy_path.write_bytes(copy_before)
+        else:
+            copy_path.unlink()
         execution_path.unlink()
         checker.validate_audit(formal, process, "025")
         assert "review_scope" in ready and "full_read_confirmation" not in ready

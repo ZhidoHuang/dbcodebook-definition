@@ -198,7 +198,7 @@
 & $Python -X utf8 scripts/playwright_session_action.py --config $Config --mode sync-confirm --action $Action --result $SyncResult --session $Session --session-workdir $SessionWorkdir --tab-id $TabId --out $Confirmation
 ```
 
-- 原绑定标签已在本次目标文章地址、且延迟组分尚未展开或加载时，确认入口复用该页；否则使用临时只读标签核实原文章后关闭临时标签，保留原页和草稿。通过页面实际入口核对独立定义页、展开延迟组分并下载现有附件，与当前正式文件比较。
+- 确认入口始终创建并激活临时只读标签，在导航前捕获同源、本文章组件的真实 UI 响应；保留原绑定页和草稿。等待 lazyInitialized 后按 open/loading/loaded 状态通过正常页面控件处理，已加载但没有捕获真实响应时仍失败。全部延迟部分使用共同的 45 秒截止时间，原 120 秒操作预算保持；不保证附件及定义库最坏组合均能完成。失败记录索引、路径和加载状态。通过页面实际入口核对独立定义页、展开延迟组分并下载现有附件，与当前正式文件比较；不直接 fetch 或调用网站私有加载函数。
 - `ARTICLE_SAVED_CONFIRMED`表示实际保存内容已核实；它不是补造的原提交成功回执。用该确认文件执行website-finish，按completed_with_issues收口。
 - 确认失败时，按返回的身份、正文、附件或证据缺口处理。保留原失败和确认结果，不通过重新发布验证旧提交，不围绕同一未变条件反复排查。
 - 接口、会话或网页结构确需修复时，结束本次同步诊断，转入已授权的独立维护；未受影响成果继续沿用。

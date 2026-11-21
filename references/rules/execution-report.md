@@ -30,8 +30,8 @@
 | locate | 任务定位及已有材料 |
 | sources | 两路独立探索、权威材料、主线程比较及合并；实际数据核实及必要的定向返工 |
 | download | 最终选择、导出、文件校验安装 |
-| copy、public_r、generate | 文案；R编写预检及实现复核；生成。完整三段可替代旧formal_r，不另补总段 |
-| results、review | 结果验证及成品交接。完整两段可替代旧validation，不代表另派角色 |
+| copy、public_r、generate | 文案、自检、程序检查及独立内容审核；R编写预检及实现复核；生成。完整三段可替代旧formal_r，不另补总段 |
+| results、review | 结果验证、格式与显示审核及成品交接。完整两段可替代旧validation，不代表另派代理 |
 | website_preparation、website_sync及收口 | 由网站固定入口管理，不手动建网站阶段 |
 
 - 完整流程未发生的环节记skipped及真实原因。漏登记显示记录不完整，不据此要求重做；实际工作未完成或缺必要复核仍阻止finish。

@@ -286,12 +286,15 @@ for ($lineIndex = 0; $lineIndex -lt $publicLines.Count; $lineIndex++) {
       $publicIssues.Add("Multiple recode markers cannot each immediately precede their own assignment: $target")
       continue
     }
+    if ($publicLines[$lineIndex] -notmatch '^\s*#\s*recode\.(?:chr|num)\([^)]+\)\s*$') {
+      $publicIssues.Add("recode.$kind marker must occupy its own line: $target"); continue
+    }
     $nextIndex = $lineIndex + 1
     while ($nextIndex -lt $publicLines.Count -and [string]::IsNullOrWhiteSpace($publicLines[$nextIndex])) { $nextIndex++ }
     if ($nextIndex -ge $publicLines.Count) { $publicIssues.Add("Orphan recode.$kind marker for $target."); continue }
-    $assignmentPattern = '^\s*' + [regex]::Escape($target) + '\s*<-'
+    $assignmentPattern = '^\s*[A-Za-z.][A-Za-z0-9._]*(?:\$[A-Za-z.][A-Za-z0-9._]*)?\s*<-'
     if ($publicLines[$nextIndex] -notmatch $assignmentPattern) {
-      $publicIssues.Add("recode.$kind marker target differs from assignment: $target"); continue
+      $publicIssues.Add("recode.$kind marker must immediately precede an assignment: $target"); continue
     }
     $rhs = $publicLines[$nextIndex] -replace $assignmentPattern, ''
     $block = ''; $depth = 0; $hasExpression = $false
@@ -471,6 +474,12 @@ if ($PreflightOnly) {
 }
 
 if ($definitionTask) {
+  & $resolvedPython @pythonArguments -X utf8 (Join-Path $PSScriptRoot "execution_report.py") `
+    review-check --process-dir $ProcessDir --role "文案内容审核" --read-only `
+    --input $resolvedReaderCopy --input $resolvedSourceRecord
+  if ($LASTEXITCODE -ne 0) {
+    throw "Current reader copy content review is missing or stale; formal R was not executed."
+  }
   & $resolvedPython @pythonArguments -X utf8 (Join-Path $PSScriptRoot "execution_report.py") `
     exploration-check --process-dir $ProcessDir --record $resolvedSourceRecord
   if ($LASTEXITCODE -ne 0) {

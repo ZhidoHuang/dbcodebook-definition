@@ -294,9 +294,31 @@ criteria_item <- function(x) paste0(
 criteria_block <- function(...) paste(..., sep = "")
 
 criteria_table <- function(block, render_values) {
-  render_row <- function(cells, tag) {
+  # Only the explicitly named source-table input may span adjacent rows.
+  header <- unlist(block$header, use.names = FALSE)
+  input_col <- if (sum(header == "输入（单位）") == 1L) which(header == "输入（单位）") else
+    if (sum(header == "输入") == 1L && sum(header == "单位") == 1L) which(header == "输入") else integer()
+  if (sum(header == "官方原始变量") != 1L) input_col <- integer()
+  unit_col <- if (length(input_col) && header[input_col] == "输入") which(header == "单位") else integer()
+  spans <- rep(1L, length(block$rows))
+  if (length(input_col) && length(block$rows) > 1L) {
+    i <- 1L
+    while (i <= length(block$rows)) {
+      value <- block$rows[[i]][[input_col]]
+      j <- i + 1L
+      while (nzchar(trimws(value)) && j <= length(block$rows) &&
+             identical(value, block$rows[[j]][[input_col]]) &&
+             (!length(unit_col) || identical(block$rows[[i]][[unit_col]], block$rows[[j]][[unit_col]]))) j <- j + 1L
+      spans[i] <- j - i
+      if (j > i + 1L) spans[(i + 1L):(j - 1L)] <- 0L
+      i <- j
+    }
+  }
+  render_row <- function(cells, tag, span = 1L) {
     paste0("<tr>", paste0(vapply(seq_along(cells), function(i) {
-      paste0("<", tag, ' style="padding:4px 8px;border:1px solid #ddd;text-align:',
+      if (tag == "td" && length(input_col) && i == input_col && span == 0L) return("")
+      rowspan <- if (tag == "td" && length(input_col) && i == input_col && span > 1L) paste0(' rowspan="', span, '"') else ""
+      paste0("<", tag, rowspan, ' style="padding:4px 8px;border:1px solid #ddd;text-align:',
              block$align[[i]], ';">',
              criteria_render_inline_code(render_values(cells[[i]]), table_cell = TRUE), "</", tag, ">")
     }, character(1)), collapse = ""), "</tr>")
@@ -304,7 +326,7 @@ criteria_table <- function(block, render_values) {
   paste0('<div data-criteria-item="true" style="margin:6px 0 6px 1.8em;overflow-x:auto;">',
          '<table data-criteria-table="true" style="border-collapse:collapse;font-size:0.92em;">',
          "<thead>", render_row(block$header, "th"), "</thead><tbody>",
-         paste0(vapply(block$rows, render_row, character(1), tag = "td"), collapse = ""),
+         paste0(vapply(seq_along(block$rows), function(i) render_row(block$rows[[i]], "td", spans[i]), character(1)), collapse = ""),
          "</tbody></table></div>")
 }
 
@@ -425,7 +447,15 @@ read_definition_copy <- function(analysis_vars, path = "文案.md") {
     result$summary_selection <- list(class = "raw-source-structure", display = "period-tabs",
       groups = lapply(names(copy$questionnaire), function(period) {
         block <- copy$questionnaire[[period]]
-        lines <- list(summary_period_note(paragraphs(block$design), title = block$design_title))
+        design <- summary_period_note(paragraphs(block$design), title = block$design_title)
+        if (!is.null(block$design_blocks) && any(vapply(block$design_blocks, function(item) identical(item$type, "table"), logical(1)))) {
+          design$lines <- lapply(seq_along(block$design_blocks), function(i) {
+            item <- block$design_blocks[[i]]
+            if (identical(item$type, "table")) list(type = "questionnaire_table", block = item, question_id = NULL)
+            else list(parts = summary_period_note_parts(item$text), period_note_item = TRUE, period_note_first = i == 1L)
+          })
+        }
+        lines <- list(design)
         previous_group <- ""
         for (question in block$questions) {
             group <- if (is.null(question$group)) "" else question$group
@@ -433,6 +463,11 @@ read_definition_copy <- function(analysis_vars, path = "文案.md") {
               lines <- c(lines, list(summary_period_heading_line(group)))
             }
             previous_group <- group
+            if (!is.null(question$body)) {
+              lines <- c(lines, list(list(type = "questionnaire_block",
+                lines = summary_questionnaire_body_lines(question$id, question$body))))
+              next
+            }
             lines <- c(lines, list(summary_questionnaire_line(question$id, question$text,
               notes = unlist(question$notes, use.names = FALSE),
               condition = if (nzchar(question$condition)) question$condition else character(),
@@ -567,13 +602,13 @@ append_linear_histogram_endpoint <- function(detail_html) {
   if (!grepl("data-hist-mode='linear'", detail_html, fixed = TRUE)) {
     return(detail_html)
   }
-  interval_pattern <- "title='\\[[^,]+, ([^)]+)\\):"
+  interval_pattern <- "title='[[(][^,]+, ([^][()]+)[])]:"
   intervals <- regmatches(
     detail_html,
     gregexpr(interval_pattern, detail_html, perl = TRUE)
   )[[1]]
   if (!length(intervals) || identical(intervals, character())) return(detail_html)
-  endpoint <- sub("^.*,[[:space:]]*([^)]+)\\):$", "\\1", tail(intervals, 1L))
+  endpoint <- sub(interval_pattern, "\\1", tail(intervals, 1L), perl = TRUE)
   endpoint_number <- suppressWarnings(as.numeric(endpoint))
   if (!is.na(endpoint_number)) {
     endpoint <- format(endpoint_number, trim = TRUE, scientific = FALSE)

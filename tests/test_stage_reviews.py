@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -141,16 +142,45 @@ with tempfile.TemporaryDirectory() as temporary:
     plan_path = root / "definition_search_record.json"
     plan = {"approved_analysis_vars":["x"], "display_name":"原显示名"}
     plan_path.write_text(json.dumps(plan), encoding="utf-8")
-    for role in ("成品补充审核", "fixture-existing-role"):
+    for role in ("文案内容审核", "成品补充审核", "fixture-existing-role"):
         command_review_stage(Namespace(command="review-start",process_dir=str(root),role=role,
             input=[plan_path],r_scope="full"))
     report = json.loads((root / "execution_report.json").read_text(encoding="utf-8"))
     review = report["stage_reviews"]["成品补充审核"]
     assert review["source_scope"] == "legacy"
+    assert report["stage_reviews"]["文案内容审核"]["source_scope"] == "legacy"
     assert report["stage_reviews"]["fixture-existing-role"]["source_scope"] == SOURCE_SCOPE
     assert input_hashes([plan_path], source_scope=review["source_scope"]) == review["inputs"]
     plan["display_name"] = "已更改显示名"
     plan_path.write_text(json.dumps(plan), encoding="utf-8")
     assert input_hashes([plan_path], source_scope=review["source_scope"]) != review["inputs"]
+
+    # The pre-generation review binds the actual copy and full display plan.
+    copy_path = root / "文案.md"
+    copy_path.write_text("confirmed definition", encoding="utf-8")
+    output = root / "copy_review.md"
+    output.write_text("Synthetic independent content review", encoding="utf-8")
+    content = {
+        "status": "pass", "mode": "independent", "agent_id": "reviewer",
+        "evidence": "Synthetic fixture only", "source_scope": "legacy",
+        "inputs": input_hashes([copy_path, plan_path], source_scope="legacy"),
+        "review_output": {"path": str(output), "sha256": hashlib.sha256(output.read_bytes()).hexdigest()},
+    }
+    report["primary_agent_id"] = "author"
+    report["stage_reviews"]["文案内容审核"] = content
+    validate_stage_review(report, "文案内容审核", [copy_path, plan_path])
+    for status in ("pending", "blocked"):
+        content["status"] = status
+        rejects(lambda: validate_stage_review(report, "文案内容审核"), "尚未通过")
+    content["status"] = "pass"
+    content["mode"] = "isolated"
+    rejects(lambda: validate_stage_review(report, "文案内容审核"), "独立代理")
+    content["mode"] = "independent"
+    copy_path.write_text("changed definition", encoding="utf-8")
+    rejects(lambda: validate_stage_review(report, "文案内容审核"), "输入已变化")
+    copy_path.write_text("confirmed definition", encoding="utf-8")
+    plan["display_name"] = "另一显示名"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    rejects(lambda: validate_stage_review(report, "文案内容审核"), "输入已变化")
 
 print("STAGE_REVIEW_TESTS_PASS: actual/latest review, execution input binding, public scope, supplementary full plan, CLI handoff, archived reuse, pending/blocked cannot reuse")

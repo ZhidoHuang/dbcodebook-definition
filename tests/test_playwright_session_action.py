@@ -644,8 +644,8 @@ Fixture reference.
                               .replace(sections['定义的组分详情'], 'Lazy details placeholder.'),
                 'documents':[{'name':item['name'], 'url':f'/media/uploads/123/doc_{index}.xlsx'}
                              for index,item in enumerate(payload['attachments'])],
-                'sections':[{'url':'/components/123/overview', 'markdown':sections['定义的组分概览']},
-                            {'url':'/components/123/details', 'markdown':sections['定义的组分详情']}]}
+                'sections':[{'url':'/nodes/api/posts/123/component-section/overview/', 'markdown':sections['定义的组分概览']},
+                            {'url':'/nodes/api/posts/123/component-section/details/', 'markdown':sections['定义的组分详情']}]}
     verified = {key:True for key in ('edit_url_verified', 'title_verified', 'body_verified', 'attachment_order_verified')}
     out = root / 'saved-confirmation.json'
     original = root / 'original-sync-failure.json'
@@ -695,10 +695,13 @@ const confirm = GENERATED;
 function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
   const events=[];
   let current='about:blank', responseHandler, downloadHandler, closed=0, originalMutations=0, controlsReady=false;
-  let articleOpened=reuse && !loaded, downloadOpened=false;
+  let articleOpened=false, downloadOpened=false;
   const originalMutation=()=>{originalMutations++;throw Error('Original bound page was modified');};
   const temporary={
     url:()=>current,
+    bringToFront:async()=>{events.push('activate');},
+    on:(name,fn)=>{assert.equal(name,'response');responseHandler=fn;events.push('listen');},
+    off:(name,fn)=>{assert.equal(name,'response');assert.equal(fn,responseHandler);events.push('unlisten');responseHandler=null;},
     goto:async(url,options)=>{assert.ok(url===saved.url || (library && url===library.url));assert.equal(options.waitUntil,'commit');assert.equal(options.timeout,20000);current=url;events.push(url===saved.url?'goto':'goto-definitions');},
     locator:selector=>{
       if(selector==='details[data-component-details-url]:not([data-definition-library]):is([data-loaded="true"],[data-loading="true"],[open])')
@@ -710,12 +713,13 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
       assert.equal(controlsReady,true,'Wait for asynchronous article controls before reading them');
       assert.equal(selector,'details[data-component-details-url]:not([data-definition-library])');
       return {count:async()=>saved.sections.length,nth:index=>({
+        evaluate:async fn=>fn({open:false,dataset:{lazyInitialized:'true',loaded:'false',loading:'false'}}),
         getAttribute:async name=>{assert.equal(name,'data-component-details-url');return saved.sections[index].url;},
         locator:summary=>{assert.equal(summary,':scope > summary');return {click:async options=>{
           assert.equal(options.noWaitAfter,true);assert.ok(responseHandler,'Listen before expanding lazy content');
           events.push('summary-'+index);
-          const deliver=responseHandler;responseHandler=null;
-          deliver({url:()=>new URL(saved.sections[index].url,saved.url).href,ok:()=>true,
+          const deliver=responseHandler;
+          deliver({status:()=>200,request:()=>({method:()=>'GET'}),url:()=>new URL(saved.sections[index].url,saved.url).href,ok:()=>true,
             json:async()=>{if(failLazy)throw Error('fixture lazy read failed');return {status:'success',markdown:saved.sections[index].markdown};}});
         }};}
       })};
@@ -756,20 +760,20 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
   const downloads=['new-download','wait-download','download-0','save-0','wait-download','download-1','save-1','close-download'];
   const success=fixture(false);
   assert.deepEqual(await confirm(success.bound),saved);
-  assert.deepEqual(success.events,['new-page','goto','post','wait-controls','wait-response','summary-0','wait-response','summary-1',
-    ...downloads,'close']);
+  assert.deepEqual(success.events,['new-page','listen','activate','goto','post','wait-controls','summary-0','summary-1',
+    ...downloads,'unlisten','close']);
   assert.equal(success.closed(),1);assert.equal(success.originalMutations(),0);
   const failure=fixture(true);
   await assert.rejects(()=>confirm(failure.bound),/fixture lazy read failed/);
-  assert.deepEqual(failure.events,['new-page','goto','post','wait-controls','wait-response','summary-0','close']);
+  assert.deepEqual(failure.events,['new-page','listen','activate','goto','post','wait-controls','summary-0','unlisten','close']);
   assert.equal(failure.closed(),1);assert.equal(failure.originalMutations(),0);
   const reused=fixture(false,true);
   assert.deepEqual(await confirm(reused.bound),saved);
-  assert.deepEqual(reused.events,['post','wait-controls','wait-response','summary-0','wait-response','summary-1',...downloads]);
-  assert.equal(reused.closed(),0);assert.equal(reused.originalMutations(),0);
+  assert.deepEqual(reused.events,['new-page','listen','activate','goto','post','wait-controls','summary-0','summary-1',...downloads,'unlisten','close']);
+  assert.equal(reused.closed(),1);assert.equal(reused.originalMutations(),0);
   const reusedFailure=fixture(true,true);
   await assert.rejects(()=>confirm(reusedFailure.bound),/fixture lazy read failed/);
-  assert.equal(reusedFailure.closed(),0);assert.equal(reusedFailure.originalMutations(),0);
+  assert.equal(reusedFailure.closed(),1);assert.equal(reusedFailure.originalMutations(),0);
   await assert.rejects(()=>confirm(fixture(false,true,false,true).bound),/ERR_CONNECTION_REFUSED/);
   const url=saved.documents[0].url; saved.documents[0].url='https://foreign.example/file.xlsx';
   await assert.rejects(()=>confirm(fixture(false,true).bound),/Saved attachment link differs/);
@@ -781,7 +785,7 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
     fixture_js = generated.read_text(encoding='utf-8')
 
     # Use the actual generated confirmation script to exercise the prepared
-    # category, including strict rejection of a differently cased saved value.
+    # category: normalize case only; other database identities still fail.
     def check_category_variant(create):
         variant_action = copy.deepcopy(action)
         variant_action['payload'].update(
@@ -796,7 +800,11 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
   saved.category=EXPECTED;
   assert.deepEqual(await confirm(fixture(false,true).bound),saved);
   saved.category=OTHER_CASE;
-  await assert.rejects(()=>confirm(fixture(false,true).bound),/Saved database differs/);
+  assert.deepEqual(await confirm(fixture(false,true).bound),saved);
+  for (const invalidCategory of ['SHARE ', ' SHARE', 'SHARE-old', null, 1]) {
+    saved.category=invalidCategory;
+    await assert.rejects(()=>confirm(fixture(false,true).bound),/Saved database differs/);
+  }
   saved.category='ELSA';
   await assert.rejects(()=>confirm(fixture(false,true).bound),/Saved database differs/);
 })().catch(error=>{console.error(error);process.exitCode=1;});
@@ -868,13 +876,13 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
   const unloaded=fixture(false,true);
   const result=await confirm(unloaded.bound);
   assert.equal(result.definition_library.content,library.content);
-  assert.deepEqual(unloaded.events,['post','wait-controls','wait-response','summary-0','wait-response','summary-1',
-    ...downloads,'new-page','goto-definitions','post','close']);
+  assert.deepEqual(unloaded.events,['new-page','listen','activate','goto','post','wait-controls','summary-0','summary-1',
+    ...downloads,'goto-definitions','post','unlisten','close']);
   for (const state of ['loaded','loading','open']) {
     const inUse=fixture(false,true,state);
     assert.equal((await confirm(inUse.bound)).definition_library.content,library.content);
-    assert.deepEqual(inUse.events,['new-page','goto','post','wait-controls','wait-response','summary-0','wait-response','summary-1',
-      ...downloads,'goto-definitions','post','close']);
+    assert.deepEqual(inUse.events,['new-page','listen','activate','goto','post','wait-controls','summary-0','summary-1',
+      ...downloads,'goto-definitions','post','unlisten','close']);
   }
   const id=library.id; library.id=999;
   await assert.rejects(()=>confirm(fixture(false,true).bound),/Saved definition library identity differs/);
@@ -900,17 +908,12 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
     assert result['saved_content_verified'] and result['saved_attachment_hashes_verified']
     assert manual.scripts[0] == 'async page => ({url: page.url()})'
     assert len(manual.scripts) == 2 and rejected_path.read_bytes() == rejected_bytes
-    # The same read-only browser implementation must reuse a saved article page
+    # The same read-only browser implementation must isolate a saved article page
     # and reject an article with another local identity or database category.
     manual_js = generated.read_text(encoding='utf-8')
     manual_js = manual_js.replace(saved_session.scripts[1], manual.scripts[1])
     manual_js = manual_js.replace('const success=fixture(false);', 'const success=fixture(false,true);')
-    manual_js = manual_js.replace("['new-page','goto','post','wait-controls'", "['post','wait-controls'")
-    manual_js = manual_js.replace("...downloads,'close']", "...downloads]")
-    manual_js = manual_js.replace('assert.equal(success.closed(),1)', 'assert.equal(success.closed(),0)')
     manual_js = manual_js.replace('const failure=fixture(true);', 'const failure=fixture(true,true);')
-    manual_js = manual_js.replace("'summary-0','close']", "'summary-0']")
-    manual_js = manual_js.replace('assert.equal(failure.closed(),1)', 'assert.equal(failure.closed(),0)')
     manual_js = manual_js.replace('const reused=fixture(false,true);', """
    const id=saved.id; saved.id=999;
    await assert.rejects(()=>confirm(fixture(false,true).bound),/Saved article identity differs/);

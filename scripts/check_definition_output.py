@@ -319,14 +319,19 @@ def charls_layered_raw_headers(raw_vars: list[str]) -> list[list[str]]:
 
 def check_charls_person_multifile_contract(formal_dir, raw_vars, source_record=None,
                                          expected_files=None):
-    """Check native personal/household or personal/PSU layers without joining them."""
+    """Check native personal, household and/or PSU layers without joining them."""
     from check_definition_source_record import analysis_identity_contract, validate_download_package
     if analysis_identity_contract(source_record, "CHARLS")["analysis_unit"] != "person_period":
         raise ValueError("CHARLS personal multi-file contract requires person_period")
     paths = {path.name: path for path in formal_dir.glob("raw_data*.csv")}
     psu_layer = "raw_data_psu.csv" in paths
-    required = {"raw_data.csv", "raw_data_psu.csv" if psu_layer else "raw_data_household.csv"}
-    if set(paths) != required:
+    household_layer = "raw_data_household.csv" in paths
+    required = {"raw_data.csv"}
+    if psu_layer:
+        required.add("raw_data_psu.csv")
+    if household_layer:
+        required.add("raw_data_household.csv")
+    if set(paths) != required or not (psu_layer or household_layer):
         raise ValueError("CHARLS personal multi-file source files differ; expected=" +
                          repr(sorted(required)) + ", actual=" + repr(sorted(paths)))
     if expected_files is not None and not required <= set(expected_files):
@@ -342,10 +347,17 @@ def check_charls_person_multifile_contract(formal_dir, raw_vars, source_record=N
     if aliases != raw_vars or len(set(aliases)) != len(aliases):
         raise ValueError("CHARLS multi-file dictionary aliases differ from planned raw variables")
     file_types = {row["File type"] for row in rows}
-    if file_types != {"uniqID", "communityID" if psu_layer else "householdID"}:
+    expected_types = {"uniqID"}
+    if psu_layer:
+        expected_types.add("communityID")
+    if household_layer:
+        expected_types.add("householdID")
+    if file_types != expected_types:
         raise ValueError("Unsupported CHARLS personal multi-file File type: " + repr(sorted(file_types)))
     join_identities = []
-    if psu_layer:
+    join_groups = [g for g in (source_record or {}).get("source_groups", [])
+                   if g.get("source_role") == "join_identity"]
+    if psu_layer or join_groups:
         if not (isinstance(source_record, dict) and source_record.get("schema_version") == 7
                 and source_record.get("status") == "READY" and source_record.get("database", "").upper() == "CHARLS"
                 and source_record.get("approved_analysis_vars") and source_record.get("definition_plan")):
@@ -356,35 +368,56 @@ def check_charls_person_multifile_contract(formal_dir, raw_vars, source_record=N
             raise ValueError("CHARLS PSU source identities require positional full identities")
         if set(pairs) != {(r["newname"], r.get("Variable")) for r in rows}:
             raise ValueError("CHARLS PSU source record differs from complete dictionary identities")
-        personal_key = [r for r in rows if r["newname"] == "communityid" and r["File type"] == "uniqID"
-                        and r.get("Variable", "").startswith("communityid (")]
-        if len(personal_key) != 1:
+        personal_keys = {key: [r for r in rows if r["newname"] == key and r["File type"] == "uniqID"
+                               and r.get("Variable", "").startswith(key + " (")]
+                         for key in ("communityid", "householdid")}
+        if psu_layer and len(personal_keys["communityid"]) != 1:
             raise ValueError("CHARLS PSU contract requires the actual personal communityid source identity")
-        for group in source_record.get("source_groups", []):
-            if group.get("source_role") == "join_identity":
-                if group.get("raw_variables") != ["communityid"] or group.get("source_identities") != [personal_key[0]["Variable"]]:
-                    raise ValueError("Unsupported CHARLS PSU join_identity declaration")
-                join_identities.append("communityid")
-        if len(join_identities) > 1 or "communityid" in source_record["approved_analysis_vars"]:
-            raise ValueError("CHARLS PSU connection identity is not an analysis result")
+        if psu_layer and household_layer and len(personal_keys["householdid"]) != 1:
+            raise ValueError("CHARLS three-layer contract requires the actual personal householdid source identity")
+        for group in join_groups:
+            variables = group.get("raw_variables")
+            if not isinstance(variables, list) or len(variables) != 1:
+                raise ValueError("Unsupported CHARLS join_identity declaration")
+            key = variables[0]
+            enabled = (key == "communityid" and psu_layer) or (key == "householdid" and household_layer)
+            candidates = personal_keys.get(key, [])
+            if not enabled or len(candidates) != 1 or group.get("source_identities") != [candidates[0]["Variable"]]:
+                raise ValueError("Unsupported CHARLS join_identity declaration")
+            join_identities.append(key)
+        if len(join_identities) != len(set(join_identities)) or set(join_identities) & set(source_record["approved_analysis_vars"]):
+            raise ValueError("CHARLS connection identity is not an analysis result")
     contracts = {}
-    for name, file_type in (("raw_data.csv", "uniqID"),
-                            ("raw_data_psu.csv", "communityID") if psu_layer else ("raw_data_household.csv", "householdID")):
+    layers = [("raw_data.csv", "uniqID")]
+    if household_layer:
+        layers.append(("raw_data_household.csv", "householdID"))
+    if psu_layer:
+        layers.append(("raw_data_psu.csv", "communityID"))
+    for name, file_type in layers:
         variables = [row["newname"] for row in rows if row["File type"] == file_type]
         header = read_csv_header(paths[name])
         prefixes = [["ID", "id", "year"]] if file_type == "uniqID" else [
-            ["householdid", "year", "respondent_id"], ["householdid", "year", "id"]]
+            ["householdid", "year", "respondent_id"], ["householdid", "year", "id"],
+            ["householdid", "year"]]
         if file_type == "communityID":
             prefixes = [["communityid", "year"]]
         if not any(header == [*prefix, *variables] for prefix in prefixes):
             raise ValueError("CHARLS multi-file header differs for " + name +
                              "; expected ordered " + file_type + " dictionary subset")
         contracts[name] = {"header": header, "variables": variables, "file_type": file_type}
-    if psu_layer:
-        with paths["raw_data_psu.csv"].open(encoding="utf-8-sig", newline="") as handle:
-            keys = [(r["communityid"], r["year"]) for r in csv.DictReader(handle)]
+        key_fields = {"uniqID": ("id", "year"), "householdID": ("householdid", "year"),
+                      "communityID": ("communityid", "year")}[file_type]
+        with paths[name].open(encoding="utf-8-sig", newline="") as handle:
+            data_rows = list(csv.DictReader(handle))
+        if any(None in row or None in row.values() for row in data_rows):
+            raise ValueError("CHARLS multi-file row width differs from header for " + name)
+        keys = [tuple((r.get(k) or "").strip() for k in key_fields) for r in data_rows]
         if any(not all(k) for k in keys) or len(keys) != len(set(keys)):
-            raise ValueError("CHARLS PSU communityid/year keys must be nonempty and unique")
+            raise ValueError(f"CHARLS {name} {'/'.join(key_fields)} keys must be nonempty and unique")
+        if file_type == "uniqID":
+            record_ids = [(row.get("ID") or "").strip() for row in data_rows]
+            if any(not value for value in record_ids) or len(record_ids) != len(set(record_ids)):
+                raise ValueError("CHARLS raw_data.csv ID keys must be nonempty and unique")
     return {"files": contracts, "raw_variables": len(aliases), "download_package": package,
             "join_identity_columns": join_identities}
 
@@ -1165,14 +1198,59 @@ def check_identity_values(
                     pair = (values["HHID"] or values["ID"].split("|")[1], values["PN"])
                     raw_identities[tuple(pair[["HHID", "PN"].index(name)] for name in identity_columns)] += 1
 
+    mapped_identities = set()
+    mapping = (source_record or {}).get("analysis_period_mapping")
+    if mapping is not None:
+        try:
+            from check_definition_source_record import validate_charls_period_mapping
+            validate_charls_period_mapping(source_record, db)
+            if not {"ID", "id", "year", mapping["year_column"]}.issubset(raw_header) or not {"ID", "id", "year"}.issubset(analysis_header):
+                raise ValueError("Mapped CHARLS analysis requires ID, id, year and selected year column")
+            with (raw_path.parent / "raw_codebook.csv").open(encoding="utf-8-sig", newline="") as handle:
+                entries = [r for r in csv.DictReader(handle)
+                           if r.get("Variable") == mapping["source_identity"] or r.get("newname") == mapping["year_column"]]
+            if len(entries) != 1 or entries[0].get("Variable") != mapping["source_identity"] or entries[0].get("newname") != mapping["year_column"] or entries[0].get("File type") != "uniqID":
+                raise ValueError("Mapped year source and alias do not match original codebook")
+            archive_people = set()
+            with raw_path.open(encoding="utf-8-sig", newline="") as handle:
+                for values in csv.DictReader(handle):
+                    if values.get("year") != mapping["source_period"]:
+                        continue
+                    person = values.get("id", "")
+                    if not person or values.get("ID") != person + "_" + mapping["source_period"]:
+                        raise ValueError("Invalid original identity in archival period")
+                    if person in archive_people:
+                        raise ValueError("Duplicate or conflicting archival interview-year identity")
+                    archive_people.add(person)
+                    value = values.get(mapping["year_column"], "").strip()
+                    if not value or value == "NA":
+                        continue
+                    year = re.sub(r"\.0+$", "", value)
+                    if not re.fullmatch(r"[0-9]{4}", year) or year not in mapping["periods"]:
+                        raise ValueError("Invalid interview year in archival period")
+                    mapped = dict(values, ID=person + "_" + year, year=year)
+                    mapped_identities.add(tuple(mapped.get(name, "") for name in identity_columns))
+            if not mapped_identities:
+                raise ValueError("Mapped archival period has no actual interview years")
+        except (ValueError, OSError, csv.Error) as exc:
+            fail(results, "analysis identity values", str(exc))
+            return
+    actual_mapped = set()
+    remaining_mapped = mapped_identities - raw_identities.keys()
     remaining = raw_identities.copy()
     mismatches: list[dict] = []
     for row_number, analysis_row in enumerate(analysis_rows[1:], start=2):
         analysis_identity = identity(analysis_row, analysis_indexes)
+        if analysis_identity in mapped_identities:
+            actual_mapped.add(analysis_identity)
         if raw_identities[analysis_identity] > 0 and db == "hrs":
             continue
         if remaining[analysis_identity] > 0:
             remaining[analysis_identity] -= 1
+            continue
+
+        if analysis_identity in remaining_mapped:
+            remaining_mapped.remove(analysis_identity)
             continue
 
         detail: dict[str, object] = {
@@ -1200,7 +1278,9 @@ def check_identity_values(
         if len(mismatches) >= 20:
             break
 
-    if mismatches:
+    if mapped_identities - actual_mapped:
+        fail(results, "analysis identity values", {"missing_mapped_interview_keys": len(mapped_identities - actual_mapped)})
+    elif mismatches:
         fail(results, "analysis identity values", mismatches)
     else:
         ok(
@@ -1210,10 +1290,13 @@ def check_identity_values(
                 "columns": identity_columns,
                 "raw_rows": sum(raw_identities.values()),
                 "analysis_rows": len(analysis_rows) - 1,
+                **({"mapped_source_rows": len(mapped_identities),
+                    "added_mapped_keys": sum(key not in raw_identities for key in mapped_identities)} if mapping else {}),
                 "relation": (
                     "analysis persons occur in raw data"
                     if db == "hrs"
-                    else "analysis identity combinations occur in raw data"
+                    else "analysis identities occur in raw data or declared source-derived interview years"
+                    if mapping else "analysis identity combinations occur in raw data"
                 ),
             },
         )
@@ -1721,15 +1804,18 @@ def check_public_code_outline(
             if len(matches) > 1:
                 structural_issues.append(f"multiple recode markers cannot each immediately precede their own assignment: {target}")
                 continue
+            if not re.fullmatch(r"\s*#\s*recode\.(?:chr|num)\([^)]+\)\s*", line):
+                structural_issues.append(f"recode.{kind} marker must occupy its own line: {target}")
+                continue
             next_index = index + 1
             while next_index < len(public_lines) and not public_lines[next_index].strip():
                 next_index += 1
             if next_index >= len(public_lines):
                 structural_issues.append(f"orphan recode.{kind} marker for {target}")
                 continue
-            assignment = re.match(rf"^\s*{re.escape(target)}\s*<-", public_lines[next_index])
+            assignment = re.match(r"^\s*[A-Za-z.][A-Za-z0-9._]*(?:\$[A-Za-z.][A-Za-z0-9._]*)?\s*<-", public_lines[next_index])
             if not assignment:
-                structural_issues.append(f"recode.{kind} marker target differs from assignment: {target}")
+                structural_issues.append(f"recode.{kind} marker must immediately precede an assignment: {target}")
                 continue
             block = []
             depth = 0
@@ -2292,6 +2378,7 @@ def main() -> int:
             klosa_package_contract = validate_package(formal_dir, members,
                 split_csv(args.raw_vars) or read_codebook_vars(formal_dir / "raw_codebook.csv"), args.language)
             raw_members = [formal_dir / name for name in klosa_package_contract["data"]]
+            primary_raw_name = "raw_data.csv" if "raw_data.csv" in klosa_package_contract["data"] else raw_members[0].name
         except (OSError, ValueError) as exc:
             fail(results, "KLoSA source-file contracts", str(exc))
             print(json.dumps({"ok": False, "checks": results}, ensure_ascii=False))

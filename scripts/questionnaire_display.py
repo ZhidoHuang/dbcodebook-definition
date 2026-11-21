@@ -4,7 +4,7 @@ Checks compare registered display strings; they do not certify translation quali
 Legacy records without a display policy retain their original comparison behavior.
 """
 import re
-from questionnaire_groups import (period_key, period_keys, original_options, question_matches, validate_display_titles,
+from questionnaire_groups import (period_key, period_keys, original_options, question_matches, validate_display_titles, unverified_question_periods,
     shared_question_info as _shared_question_info, referenced_options as _referenced_options,
     referenced_jump_options as _referenced_jump_options)
 
@@ -186,6 +186,26 @@ def referenced_options(text, question_id, entries):
     aliases = _question_alias_map(entry[0] for entry in entries)
     return _referenced_options(_alias_declarations(text, aliases), aliases.get(question_id, question_id),
                                _alias_entries(entries, aliases))
+
+
+def validate_following_option_evidence(label, module, entries, evidence, survey_periods=None, identities=None):
+    """The full source and every displayed target still need period evidence."""
+    if not any("下列题目选项与" in entry[2] for entry in entries):
+        return
+    targets = [identifier for identifier, _, instructions in entries
+               if referenced_options(instructions, identifier, entries) or "下列题目选项与" in instructions]
+    targets = [(identities or {}).get(identifier, identifier) for identifier in targets]
+    errors = unverified_question_periods(label, targets, evidence, module, survey_periods, check_all_labels=True)
+    if errors:
+        raise ValueError(errors[0])
+    declared = set(period_keys(label, survey_periods))
+    for item in evidence:
+        if item.get("response_type") == "closed_options" or (item.get("questionnaire_module") and item["questionnaire_module"] != module):
+            continue
+        if any(period_key(period) in declared and any(
+                question_matches(identifier, item.get("question_id", ""), period, item) for identifier in targets)
+               for period in item.get("periods", [])):
+            raise ValueError("下列题目选项说明只能覆盖封闭选项题：" + item.get("question_id", ""))
 
 
 def referenced_jump_options(question_id, entries):
@@ -523,3 +543,37 @@ def original_option_comparison(item, expected_options):
     if len(expected_options) != len(item["options"]):
         raise ValueError("uncoded_options must preserve all labels")
     return [o["label"] for o in expected_options]
+
+
+def validate_uncoded_reference(item, record, period, question_id, entries):
+    """Allow only same-block earlier, fully evidenced unnumbered option sets.
+
+    Callers supply entries from one rendered module/period. Reuse the scoped
+    reference parser for ordering, uniqueness and placement, never for jumps.
+    Label/order comparisons against visible rows remain in both callers.
+    """
+    validate_uncoded_options(item)
+    markers = [(identifier, [identifier] if options else [], instructions)
+               for identifier, options, instructions in entries]
+    target = referenced_options("", question_id, markers)
+    if not target:
+        # Historical per-question references remain scoped to these entries.
+        own_text = next((text for identifier, _, text in entries if identifier == question_id), "")
+        target = referenced_options(own_text, question_id, markers)
+    if len(target) != 1:
+        raise ValueError("uncoded shared options require one earlier full question")
+    candidates = [q for q in record.get("questionnaire_evidence", [])
+                  if str(period) in [str(p) for p in q.get("periods", [])]
+                  and q.get("questionnaire_module") == item.get("questionnaire_module")
+                  and question_matches(target[0], q.get("question_id", ""), period, q)
+                  and requires_questionnaire_display(q)]
+    if len(candidates) != 1 or not validate_uncoded_options(candidates[0]):
+        raise ValueError("uncoded reference source must have same-period unnumbered evidence")
+    source = candidates[0]
+    current_options, _ = display_answers(item, record)
+    source_options, _ = display_answers(source, record)
+    normalize = lambda values: [re.sub(r"[\s`]+", "", v) for v in values]
+    if (item["uncoded_options"]["selection"] != source["uncoded_options"]["selection"]
+            or normalize(original_option_comparison(item, current_options)) !=
+               normalize(original_option_comparison(source, source_options))):
+        raise ValueError("uncoded shared option labels/order/selection differ")

@@ -34,6 +34,14 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
   expressions <- parse(text = lines, keep.source = FALSE)
   targets <- c(dt = if (household) "raw_data_household.csv" else "raw_data.csv", name_z = "raw_codebook.csv")
   if (toupper(database) == "NHANESIII") targets[["dt"]] <- "raw_data_NHANES_III.csv"
+  if (toupper(database) == "KLOSA" &&
+      file.exists(file.path(source_dir, "raw_data_KLoSA_Exit.csv"))) {
+    dictionary <- read.csv(file.path(source_dir, "raw_codebook.csv"))
+    if (nrow(dictionary) && "Variable" %in% names(dictionary) &&
+        all(grepl(" \\(KLoSA_Exit\\)$", dictionary$Variable))) {
+      targets[["dt"]] <- "raw_data_KLoSA_Exit.csv"
+    }
+  }
   if (toupper(database) == "KNHANES") {
     dictionary_path <- file.path(source_dir, "raw_codebook.csv")
     if (file.exists(dictionary_path)) {

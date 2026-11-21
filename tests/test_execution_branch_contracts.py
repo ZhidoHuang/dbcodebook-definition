@@ -598,6 +598,17 @@ def check_charls_psu_join_identity_fixture():
         wrong=deepcopy(tables);wrong[files[0]][0].remove('b');wrong[files[0]][1].pop(4);assert not run(wrong),'missing measurement source accepted'
         wrong=deepcopy(tables);wrong[files[2]][1][-1]=4;assert not run(wrong),'altered result accepted'
         wrong=deepcopy(tables);wrong[files[2]][1][1]='002';assert not run(wrong),'altered identity/order accepted'
+        household_contract=deepcopy(contract)
+        household_contract['files']['raw_data_household.csv']={'file_type':'householdID','header':['householdid','year','b']}
+        household_contract['join_identity_columns']=['communityid','householdid']
+        def run_household(values):
+            checks=[]
+            with patch.object(output,'read_table_rows',side_effect=lambda path:values[path.name]):
+                check_workbook_contract(p,files,files[2],files[3],['communityid','householdid','a','b'],['x'],checks,charls_multifile_contract=household_contract)
+            return checks[-1]['ok']
+        assert run_household(tables),'household join-only identity should not require respondent_id'
+        wrong=deepcopy(tables);wrong[files[3]][1][2]='a, b, householdid'
+        assert not run_household(wrong),'household connection identity accepted as a measurement'
 
 check_charls_psu_join_identity_fixture()
 

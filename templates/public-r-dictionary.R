@@ -28,6 +28,9 @@ for (variable in analysis_vars) {
   }
 }
 
+# source_vars 填实际参与构建的原始来源别名。
+# 同时引用中间变量时，其来源行也须保留在传入渲染器的 codebook 或 analysis_codebook 中；
+# 定义卡按追溯、去重后的原始来源生成。
 map <- data.frame(Variable = character(), original_vars = character())
 add_mapping <- function(map, variable, source_vars) {
   rbind(

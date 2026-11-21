@@ -76,6 +76,8 @@ check(TEXT, sequence)
 shared = TEXT.replace('- 是\n- 否\n##### C104', '- 是\n- 否\nC103–C104 的选项设置相同，后续题目仅列有跳转的选项。\n##### C104')
 shared = shared.rsplit('- 是\n- 否\n', 1)[0]
 check(shared, RECORD)
+check(shared.replace('C103–C104 的选项设置相同，后续题目仅列有跳转的选项。',
+                     '下列题目选项与 C103 相同。'), RECORD)
 
 # New reader copy shows only data variables; original IDs stay in evidence.
 TEXT = TEXT.replace('原问卷变量名题号：Wave 1–2 C103；Wave 3–4 C203。',

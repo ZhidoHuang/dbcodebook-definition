@@ -264,6 +264,48 @@ stopifnot(grepl('<code>JD111</code>', mapping_note_html, fixed = TRUE),
           grepl('data-summary-question-detail-role="instruction"', mapping_note_html, fixed = TRUE),
           grepl('font-size:0.72em;', mapping_note_html, fixed = TRUE))
 
+# Exercise the Python copy parser and the actual R questionnaire renderer together.
+local({
+  fixture_dir <- tempfile("following_question_options_")
+  dir.create(fixture_dir)
+  on.exit(unlink(fixture_dir, recursive = TRUE), add = TRUE)
+  previous_root <- Sys.getenv("DBCODEBOOK_DEFINITION_SKILL_ROOT", unset = NA_character_)
+  on.exit(if (is.na(previous_root)) Sys.unsetenv("DBCODEBOOK_DEFINITION_SKILL_ROOT") else
+    Sys.setenv(DBCODEBOOK_DEFINITION_SKILL_ROOT = previous_root), add = TRUE)
+  Sys.setenv(DBCODEBOOK_DEFINITION_SKILL_ROOT = repo_root)
+  copy_path <- file.path(fixture_dir, "文案.md")
+  count_text <- function(text, value) {
+    positions <- gregexpr(value, text, fixed = TRUE)[[1]]
+    if (positions[[1]] == -1L) 0L else length(positions)
+  }
+  for (mode in c("coded", "uncoded")) {
+    options <- if (mode == "coded") c("- 1 是 → 跳至 Q007", "- 2 否") else
+      c("- 完全没有", "- 几乎每天")
+    own_jump <- if (mode == "coded") "- 1 是 → 跳至 Q007" else character()
+    short_reference <- "下列题目选项与 Q001 相同。"
+    writeLines(c(
+      "## 摘要导读", "本主题定义 **1** 个变量：①“**结果**”。",
+      "## 问卷", "### 2011 年", "#### 问卷设计", "各题分别作答。",
+      "#### Q001", "第一项问题？", options, short_reference,
+      "#### Q003", "第二项问题？", own_jump,
+      "#### Q007", "第三项问题？",
+      "## Criteria", "### result", "#### 定义", "保留问卷结果。",
+      "#### 定义逻辑", "按原始回答计算。", "#### 分类", "- [数值] 结果值。",
+      "## 小book提示", "依据实际问卷回答。"
+    ), copy_path, useBytes = TRUE)
+    parsed_copy <- read_definition_copy("result", path = copy_path)
+    markup <- render_summary_selection_paragraph(parsed_copy$summary_selection, "#A33842")
+    stopifnot(count_text(markup, short_reference) == 1L,
+      !grepl("Q003、Q007", markup, fixed = TRUE),
+      count_text(markup, 'data-summary-question-id="true"') == 3L,
+      count_text(markup, 'data-summary-question-option="true"') == if (mode == "coded") 3L else 2L,
+      count_text(markup, "→ 跳至 Q007") == if (mode == "coded") 2L else 0L)
+    for (identifier in c("Q001", "Q003", "Q007"))
+      stopifnot(grepl(paste0('data-summary-question-id="true"[^>]*>', identifier, '<'), markup, perl = TRUE))
+  }
+  cat("FOLLOWING_QUESTION_OPTIONS_REAL_COPY_RENDER_PASS: coded/uncoded shorthand, all titles and own jumps retained\n")
+})
+
 definition_end_position <- match("DEFINITION_END", note_order_fixture)
 reference_one_position <- match("> 1、REFERENCE_ONE", note_order_fixture)
 reference_two_position <- match("> 2、REFERENCE_TWO", note_order_fixture)
@@ -411,16 +453,17 @@ checks <- list(
   ),
   expect_identical(
     "linear histogram includes its upper endpoint label",
-    grepl(
-      "hist-endpoint-label'[^>]*>16</div>",
-      append_linear_histogram_endpoint(paste0(
+    all(vapply(c("[15.0, 16.0)", "[15.0, 16.0]", "(15.0, 16.0]"), function(interval) {
+      input <- paste0(
         "<div data-hist-mode='linear'><div class='hist-bars-wrapper'>",
-        "<div class='hist-bar' title='[15.0, 16.0): 35个'></div></div>",
+        "<div class='hist-bar' title='", interval, ": 35个'></div></div>",
         "<div class='hist-labels-wrapper'>",
         "<div class='hist-label' style='width:30px;'>15</div></div></div>"
-      )),
-      perl = TRUE
-    ),
+      )
+      output <- append_linear_histogram_endpoint(input)
+      grepl("hist-endpoint-label'[^>]*>16</div>", output, perl = TRUE) &&
+        grepl(paste0("title='", interval, ": 35个'"), output, fixed = TRUE)
+    }, logical(1))),
     TRUE
   ),
   expect_identical(

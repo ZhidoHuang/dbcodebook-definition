@@ -108,6 +108,9 @@ def check_charls_multifile_headers(root: Path) -> None:
     assert value["raw_variables"] == 2
     assert value["files"]["raw_data.csv"]["variables"] == ["a"]
     assert value["files"]["raw_data_household.csv"]["variables"] == ["b"]
+    restore({"raw_data_household.csv": b"householdid,year,b\n01,2011,2\n"})
+    assert check_charls_person_multifile_contract(folder, ["a", "b"])["files"]["raw_data_household.csv"]["header"] == ["householdid", "year", "b"]
+    restore()
     output = subprocess.run([sys.executable, str(REPO_ROOT / "scripts/check_definition_output.py"),
                              "--formal-dir", str(folder), "--raw-vars", "a,b"],
                             capture_output=True, text=True, encoding="utf-8")
@@ -158,6 +161,111 @@ def check_charls_multifile_headers(root: Path) -> None:
         raise AssertionError("Reduced raw-variable union accepted")
 
 
+def check_charls_three_layers(root: Path) -> None:
+    from copy import deepcopy
+    from check_definition_output import check_charls_person_multifile_contract
+
+    folder = root / "charls_three_layers"
+    folder.mkdir()
+    files = {
+        "raw_data.csv": b"ID,id,year,communityid,householdid,a\n001_2021,001,2021,c1,h1,1\n",
+        "raw_data_household.csv": b"householdid,year,b\nh1,2021,2\n",
+        "raw_data_psu.csv": b"communityid,year,c\nc1,2021,3\n",
+        "raw_codebook.csv": (b"Variable,File type,newname\n"
+                             b"communityid (demographic),uniqID,communityid\n"
+                             b"householdid (demographic),uniqID,householdid\n"
+                             b"a (demographic),uniqID,a\nb (housing),householdID,b\nc (psu),communityID,c\n"),
+    }
+    record = {"schema_version": 7, "status": "READY", "database": "CHARLS",
+              "approved_analysis_vars": ["x"], "definition_plan": [{"analysis_var": "x"}],
+              "source_groups": [
+                  {"raw_variables": ["communityid"], "source_identities": ["communityid (demographic)"], "source_role": "join_identity"},
+                  {"raw_variables": ["householdid"], "source_identities": ["householdid (demographic)"], "source_role": "join_identity"},
+                  {"raw_variables": ["a"], "source_identities": ["a (demographic)"]},
+                  {"raw_variables": ["b"], "source_identities": ["b (housing)"]},
+                  {"raw_variables": ["c"], "source_identities": ["c (psu)"]},
+              ]}
+    variables = ["communityid", "householdid", "a", "b", "c"]
+
+    def restore(updates=None):
+        current = {**files, **(updates or {})}
+        for path in folder.glob("raw_data*.csv"):
+            path.unlink()
+        for name, content in current.items():
+            (folder / name).write_bytes(content)
+        with zipfile.ZipFile(folder / "bookapp_download.zip", "w") as archive:
+            for name, content in current.items():
+                archive.writestr(name, content)
+
+    def verify(rec=record, expected=None):
+        return check_charls_person_multifile_contract(folder, variables, rec, expected)
+
+    def reject(operation):
+        try:
+            operation()
+        except ValueError:
+            return
+        raise AssertionError("Invalid CHARLS three-layer contract accepted")
+
+    restore()
+    value = verify(expected=list(files))
+    assert set(value["files"]) == {"raw_data.csv", "raw_data_household.csv", "raw_data_psu.csv"}
+    assert value["files"]["raw_data_household.csv"]["header"] == ["householdid", "year", "b"]
+    assert value["join_identity_columns"] == ["communityid", "householdid"]
+    shared = deepcopy(record)
+    shared["source_groups"].append({"raw_variables": ["a"], "source_identities": ["a (demographic)"]})
+    assert verify(shared)["raw_variables"] == len(variables), "same complete source across groups must be downloaded once"
+    reject(lambda: verify(expected=["raw_data.csv", "raw_data_psu.csv"]))
+    wrong = deepcopy(record)
+    wrong["source_groups"][1]["source_identities"] = ["householdid (not the source)"]
+    reject(lambda: verify(wrong))
+    wrong = deepcopy(record)
+    wrong["source_groups"][2]["source_role"] = "join_identity"
+    reject(lambda: verify(wrong))
+    wrong = deepcopy(record)
+    wrong["approved_analysis_vars"] = ["householdid"]
+    reject(lambda: verify(wrong))
+    restore({"raw_data_household.csv": b"householdid,year,b\nh1,2021,2\nh1,2021,3\n"})
+    reject(verify)
+    restore({"raw_data.csv": b"ID,id,year,communityid,householdid,a\n001_2021,001,2021,c1,h1,1\n001_2021,001,2021,c1,h1,1\n"})
+    reject(verify)
+    restore({"raw_data_household.csv": b"householdid,year,b,extra\nh1,2021,2,3\n"})
+    reject(verify)
+    restore({"raw_data_household.csv": b"householdid,year,b\nh1,2021\n"})
+    reject(verify)
+    no_household_key = deepcopy(record)
+    no_household_key["source_groups"] = [g for g in no_household_key["source_groups"]
+                                           if g["raw_variables"] != ["householdid"]]
+    restore({"raw_data.csv": b"ID,id,year,communityid,a\n001_2021,001,2021,c1,1\n",
+             "raw_codebook.csv": files["raw_codebook.csv"].replace(
+                 b"householdid (demographic),uniqID,householdid\n", b"")})
+    reject(lambda: check_charls_person_multifile_contract(
+        folder, ["communityid", "a", "b", "c"], no_household_key))
+    restore({"raw_data_household.csv": b"householdid,year,b\nh1,2021,2\n"})
+    (folder / "raw_data_household.csv").unlink()
+    reject(verify)
+    restore()
+    (folder / "raw_data_household.csv").write_bytes(b"householdid,year,b\nh1,2021,9\n")
+    reject(verify)
+    # The same household join identity also works with just the personal and
+    # household layers, without a PSU file or a synthetic respondent column.
+    for path in folder.glob("raw_data*.csv"):
+        path.unlink()
+    two_files = {name: content for name, content in files.items() if name != "raw_data_psu.csv"}
+    two_files["raw_codebook.csv"] = two_files["raw_codebook.csv"].replace(b"c (psu),communityID,c\n", b"")
+    for name, content in two_files.items():
+        (folder / name).write_bytes(content)
+    with zipfile.ZipFile(folder / "bookapp_download.zip", "w") as archive:
+        for name, content in two_files.items():
+            archive.writestr(name, content)
+    two_record = deepcopy(record)
+    two_record["source_groups"] = two_record["source_groups"][:-1]
+    two_record["source_groups"][0].pop("source_role")
+    two_result = check_charls_person_multifile_contract(
+        folder, variables[:-1], two_record, list(two_files))
+    assert two_result["join_identity_columns"] == ["householdid"]
+
+
 def main() -> int:
     checker = load_checker()
     raw_data = b"ID,id,year,raw_a\n1_2011,1,2011,1\n"
@@ -196,6 +304,7 @@ def main() -> int:
         checker.validate_download_package(renamed)
         check_charls_multifile_headers(root)
         check_charls_psu_headers(root)
+        check_charls_three_layers(root)
 
     print("download package gate fixtures PASS")
     return 0

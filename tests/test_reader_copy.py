@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from check_reader_copy import compare_content, read_copy, validate_note, require_equal, criteria_fields, read_questionnaire_copy, sections, validate_summary_numbers
+from check_reader_copy import compare_content, read_copy, validate_note, require_equal, criteria_fields, read_questionnaire_copy, sections, validate_summary_numbers, format_copy_abbreviations
 
 
 def rejects(action, reason):
@@ -72,6 +72,140 @@ MAP 由设备记录。
     assert content["insight"] == "平均动脉压（MAP） 由设备记录。"
     assert content["criteria"]["SBP"]["定义"] == "SBP与 MAP。保留字段 `SBP` 和 SBP_source。"
     assert content["criteria"]["SBP"]["分类"] == "- [SBP] 原值。"
+
+
+def test_compound_abbreviations():
+    terms = "\n".join([
+        "- 甘油三酯（TG）", "- 高密度脂蛋白胆固醇（HDL-C）",
+        "- C反应蛋白（CRP）", "- 残余胆固醇炎症指数（RCII）",
+        "- 甘油三酯葡萄糖指数（TyG）", "- 体质指数（BMI）",
+        "- 收缩压（SBP）", "- HOMA胰岛β细胞功能指数（HOMA-β）",
+        "- 非HDL-C与HDL-C比值（NHHR）",
+        "- TyG与BMI乘积（TyG×BMI）",
+    ])
+
+    def project(summary, **fields):
+        result = dict(summary=summary, definition_basis="", insight="", criteria_intro="",
+                      criteria={}, references="", **fields)
+        format_copy_abbreviations(result, terms)
+        return result
+
+    # Exact expected prose is independent of the source/generated equality check.
+    summary = ("TG与HDL-C比值（TG/HDL-C）。常规CRP的RCII。"
+               "残余胆固醇炎症指数（RCII；高敏CRP）。TyG与BMI乘积；TyG×BMI。")
+    expected = ("甘油三酯（TG）与高密度脂蛋白胆固醇（HDL-C）比值（TG/HDL-C）。"
+                "常规C反应蛋白（CRP）的残余胆固醇炎症指数（RCII）。"
+                "RCII（高敏CRP）。甘油三酯葡萄糖指数（TyG）与体质指数（BMI）乘积；TyG×BMI。")
+    result = project(summary)
+    assert result["summary"] == expected, result["summary"]
+    assert project("（SBP）及收缩压（SBP）。HOMA-β。")['summary'] == (
+        "（收缩压（SBP））及SBP。HOMA胰岛β细胞功能指数（HOMA-β）。")
+    assert project("CRP。残余胆固醇炎症指数（RCII；常规CRP）。RCII。")['summary'] == (
+        "C反应蛋白（CRP）。残余胆固醇炎症指数（RCII；常规CRP）。RCII。")
+    for text, missing in (
+        ("甘油三酯与HDL-C比值（TG/HDL-C）", "TG"),
+        ("乘积（TyG×BMI）", "TyG"),
+        ("残余胆固醇炎症指数（RCII；常规CRP）", "CRP"),
+        ("非HDL-C与HDL-C比值（NHHR）", "HDL-C"),
+        ("NHHR。HDL-C。", "HDL-C"),
+        ("TG×腰围", "TG"),
+        ("腰围×TG", "TG"),
+    ):
+        rejects(lambda: project(text), f"首次缩写 {missing}")
+    # All registered terms inside an earlier compound remain unintroduced.
+    rejects(lambda: project("`TG/HDL-C`，随后TG/HDL-C"), "首次缩写 TG, HDL-C")
+    assert project("TG。TG×腰围；腰围×TG。HDL-C。NHHR。")['summary'] == (
+        "甘油三酯（TG）。TG×腰围；腰围×TG。高密度脂蛋白胆固醇（HDL-C）。非HDL-C与HDL-C比值（NHHR）。")
+    assert project("TyG。BMI。TyG与BMI乘积（TyG×BMI）。TyG×BMI。")['summary'] == (
+        "甘油三酯葡萄糖指数（TyG）。体质指数（BMI）。TyG×BMI。TyG×BMI。")
+    rejects(lambda: project("TyG。TyG与BMI乘积（TyG×BMI）。"), "首次缩写 BMI")
+    assert project("TyG。BMI。已定义TyG×BMI。")['summary'] == (
+        "甘油三酯葡萄糖指数（TyG）。体质指数（BMI）。已定义TyG×BMI。")
+    assert project("`TG/HDL-C` [TG](https://example.org/TG) [[meta:TG]] TG")['summary'] == (
+        "`TG/HDL-C` [TG](https://example.org/TG) [[meta:TG]] 甘油三酯（TG）")
+
+
+def test_tree_abbreviation_order(folder):
+    terms = "- 收缩压（SBP）\n- 平均动脉压（MAP）"
+
+    def project(summary, registered=terms, **fields):
+        result = dict(summary=summary, definition_basis="", insight="", criteria_intro="",
+                      criteria={}, references="")
+        result.update(fields)
+        format_copy_abbreviations(result, registered)
+        return result
+
+    # Exercise read_copy's actual summary parsing and result identity projection.
+    summary = ("定义①血压。\n\n```tree 血压\n血压\n"
+               "- [[result:SBP|收缩压（SBP）]] [[meta:mmHg]]\n```\n\n树后导读。")
+    path = folder / "tree-abbreviations.md"
+    path.write_text("## 摘要导读\n" + summary + "\n\n" + """## Criteria
+### SBP
+#### 定义
+收缩压（SBP）
+#### 定义逻辑
+取 SBP 的有效读数。
+#### 分类
+- 连续数值，单位为 mmHg。
+## 小book提示
+本主题没有需要单独提示的主题级边界
+## 术语
+- 收缩压（SBP）
+""", encoding="utf-8")
+    record = {"definition_plan": [{"analysis_var": "SBP", "display_name": "收缩压（SBP）", "unit": "mmHg"}]}
+    content = read_copy(path, ["SBP"], record, require_result_identity=True)
+    assert content["canonical_summary"] == summary
+    assert content["summary"] == summary.replace("收缩压（SBP）", "SBP")
+    assert content["criteria"]["SBP"]["定义"] == "收缩压（SBP）"
+    assert content["criteria"]["SBP"]["定义逻辑"] == "取 SBP 的有效读数。"
+    assert [block["type"] for block in content["summary_blocks"]] == ["paragraph", "code_tree", "paragraph"]
+    assert 'data-tree-variable="SBP">SBP<' in content["summary_blocks"][1]["role_html"]
+
+    # A prose paragraph after a tree still precedes the tree for abbreviation use.
+    tree = "```tree 血压\n血压\n- [[result:A|SBP]] [[meta:mmHg]]\n```"
+    result = project(tree + "\n\nSBP 的后续摘要说明。")
+    assert result["summary"] == tree + "\n\n收缩压（SBP） 的后续摘要说明。"
+
+    # Trees keep their original order, labels, markers and separators.
+    first = "```tree 第一棵\n血压\n- [[result:A|SBP]] [[meta:mmHg]]\n```"
+    second = "~~~text 第二棵\n[[result:B|MAP]] [[meta:mmHg]]；SBP；MAP\n~~~~"
+    summary = "导读。\n\n" + first + "\n\n树间叙述。\n\n" + second + "\n尾注。"
+    result = project(summary, criteria={"A": {"定义": "SBP 的正文说明。"}})
+    assert result["criteria"]["A"]["定义"] == "收缩压（SBP） 的正文说明。"
+    assert result["summary"] == summary.replace("[[result:B|MAP]]", "[[result:B|平均动脉压（MAP）]]")
+    result = project(first + "\n\n" + first)
+    assert result["summary"] == first.replace("[[result:A|SBP]]", "[[result:A|收缩压（SBP）]]") + "\n\n" + first
+
+    # The established fence types and indented legacy trees all retain raw layout.
+    for opening, closing in (("```tree 血压", "```"), ("  ~~~text 旧树", "  ~~~~"),
+                             ("~~~~plaintext 旧树", "~~~~~"), ("````", "`````")):
+        tree = opening + "\r\n血压\r\n- [[result:A|SBP]] [[meta:mmHg]]\r\n" + closing + "\r\n"
+        assert project(tree)["summary"] == tree.replace("[[result:A|SBP]]", "[[result:A|收缩压（SBP）]]")
+        result = project(tree, references="SBP 的资料说明。")
+        assert result["summary"] == tree
+        assert result["references"] == "收缩压（SBP） 的资料说明。"
+    indented = "导读。\n\n    血压\n    └─ [[result:A|SBP]] [[meta:mmHg]]\n\n尾注。"
+    assert project(indented, references="SBP。")["summary"] == indented
+
+    # Protected prose, classification and original questions do not introduce terms.
+    protected = "`SBP` [SBP](https://example.org/SBP) https://example.org/SBP [[meta:SBP]] [[period:SBP]]"
+    questions = [{"text": "SBP 原题", "condition": "SBP", "options": ["SBP"], "instructions": ["SBP"]}]
+    summary = protected + "\n\n```text 旧树\n└─ [[result:A|SBP]] [[meta:SBP]]\n```"
+    result = project(summary, criteria={"A": {"分类": "- [SBP] 原值。"}},
+                     questionnaire={"一期": {"design": "原题展示。", "questions": copy.deepcopy(questions)}})
+    assert result["summary"] == summary.replace("[[result:A|SBP]]", "[[result:A|收缩压（SBP）]]")
+    assert result["criteria"]["A"]["分类"] == "- [SBP] 原值。"
+    assert result["questionnaire"]["一期"]["questions"] == questions
+
+    # Later prose may introduce compound dependencies; missing ones still fail.
+    compound_terms = "- 甘油三酯葡萄糖指数（TyG）\n- 体质指数（BMI）\n- TyG与BMI乘积（TyG×BMI）"
+    compound_tree = "```tree 乘积\n体型组合\n- [[result:A|TyG×BMI]] [[meta:无单位]]\n```"
+    result = project(compound_tree, compound_terms,
+                     criteria={"A": {"定义逻辑": "TyG 与 BMI 分别取已有结果。"}})
+    assert result["summary"] == compound_tree
+    assert result["criteria"]["A"]["定义逻辑"] == "甘油三酯葡萄糖指数（TyG） 与 体质指数（BMI） 分别取已有结果。"
+    rejects(lambda: project(compound_tree, compound_terms,
+                            criteria={"A": {"定义逻辑": "TyG 已有说明。"}}), "首次缩写 BMI")
 
 
 def main():
@@ -140,6 +274,8 @@ stopifnot(identical(format_category_values(c(NA_character_)), NA_character_))
     with tempfile.TemporaryDirectory() as directory:
         folder = Path(directory)
         test_abbreviation_order(folder)
+        test_compound_abbreviations()
+        test_tree_abbreviation_order(folder)
         path = folder / "文案.md"
         original = (ROOT / "tests/fixtures/writing-inputs" / "reader-copy.md").read_text(encoding="utf-8")
         legacy = original.replace('①“**是否发生跌倒**”和②“**跌倒次数**”两个变量',
@@ -368,7 +504,7 @@ cat("QUESTIONNAIRE_COPY_FORWARD_PASS\\n")
         assert rendered.count("ADL上游问题") == 1 and rendered.count("ADL原始问题") == 1
         assert rendered.count('data-summary-question-option="true"') == 17
         assert "选项与 <code>DB001</code> 相同。" not in rendered
-        assert rendered.count("<code>DB001</code>–<code>DB015</code> 的选项设置相同，后续题目仅列有跳转的选项。") == 1
+        assert rendered.count("下列题目选项与 DB001 相同。") == 1
         # A dropped group title must not escape the same full-text check.
         generated.write_text(rendered.replace("ADL上游问题", ""), encoding="utf-8")
         rejects(lambda: validate_note(path, generated), "问卷")

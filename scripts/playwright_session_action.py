@@ -1058,12 +1058,94 @@ def confirm_saved_sync(session, action, failed_result, original_result_path, out
       if (targetUrl.origin!==expected.origin || !/^\/nodes\/post\/(?:local-)?[1-9][0-9]*\/$/.test(targetUrl.pathname))
         throw new Error('No confirmed article URL is available; keep the original page');
       const publicSelector='details[data-component-details-url]:not([data-definition-library])';
-      const atTarget=boundPage.url()===target;
-      const alreadyLoaded=atTarget && await boundPage.locator(publicSelector+':is([data-loaded="true"],[data-loading="true"],[open])').count()>0;
-      const reuseBoundPage=atTarget && !alreadyLoaded;
-      const page=reuseBoundPage ? boundPage : await boundPage.context().newPage();
+      // Always isolate confirmation controls from the user's original page.
+      const reuseBoundPage=false;
+      const page=await boundPage.context().newPage();
+function savedLazyCapture(page, article) {
+  const target = new URL(article);
+  const id = target.pathname.match(/^\/nodes\/post\/(?:local-)?([1-9][0-9]*)\/$/)?.[1];
+  if (!id) throw new Error('No confirmed article URL');
+  const records = new Map();
+  const accepts = value => {
+    const url = new URL(value, target);
+    return url.origin === target.origin &&
+      new RegExp('^/nodes/api/posts/' + id + '/component-section/[A-Za-z0-9_-]+/$').test(url.pathname);
+  };
+  const listener = response => {
+    if (!accepts(response.url())) return;
+    const url = new URL(response.url());
+    const record = {url: url.href, httpStatus: response.status(), ready: false};
+    const list = records.get(url.pathname) || [];
+    list.push(record); records.set(url.pathname, list);
+    // Consume both success and error immediately: no orphan rejected promises.
+    record.pending = (async () => {
       try {
-      if (!reuseBoundPage) await page.goto(target,{waitUntil:'commit',timeout:20000});
+        if (!response.ok()) throw new Error('HTTP ' + response.status());
+        if (response.request().method() !== 'GET') throw new Error('Unexpected response method');
+        const part = await response.json();
+        if (part.status !== 'success' || typeof part.markdown !== 'string')
+          throw new Error('Invalid lazy response status/markdown');
+        record.markdown = part.markdown;
+      } catch (error) { record.error = String(error); }
+      finally { record.ready = true; }
+    })();
+  };
+  page.on('response', listener);
+  return {records, target, accepts, dispose: () => page.off('response', listener)};
+}
+
+async function readSavedLazy(page, node, index, capture, allowedPaths, deadline) {
+  let path, state;
+  const snapshot = () => node.evaluate(el => ({open: el.open,
+    initialized: el.dataset.lazyInitialized, loaded: el.dataset.loaded, loading: el.dataset.loading}));
+  const error = reason => new Error(JSON.stringify({reason, index, article: page.url(), path,
+    ...(state || {}), responses: (capture.records.get(path) || []).map(r =>
+      ({url:r.url, httpStatus:r.httpStatus, ready:r.ready, error:r.error}))}));
+  try {
+    path = await node.getAttribute('data-component-details-url');
+    if (!path || !capture.accepts(path)) throw error('Invalid section origin/post/path');
+    const url = new URL(path, capture.target);
+    if (!allowedPaths.includes(url.pathname)) throw error('Undeclared section path');
+    path = url.pathname;
+    const tick = async () => {
+      if (Date.now() >= deadline) throw error('Lazy section deadline exceeded');
+      await page.waitForTimeout(Math.min(25, Math.max(1,deadline-Date.now())));
+    };
+    while ((state = await snapshot()).initialized !== 'true') await tick();
+    let responses = capture.records.get(path) || [];
+    if (!responses.length && state.loaded !== 'true' && state.loading !== 'true') {
+      // A natively open but idle node may have opened before listener setup.
+      // Use only normal temporary-page UI to close/reopen it; never mutate flags.
+      if (state.open) {
+        await node.locator(':scope > summary').click({timeout:Math.max(1,deadline-Date.now()),noWaitAfter:true});
+        state = await snapshot();
+        if (state.open) throw error('Idle section failed to close');
+      }
+      if (state.loaded !== 'true' && state.loading !== 'true')
+        await node.locator(':scope > summary').click({timeout:Math.max(1,deadline-Date.now()),noWaitAfter:true});
+    }
+    while (true) {
+      state = await snapshot(); responses = capture.records.get(path) || [];
+      if (responses.length > 1) throw error('Ambiguous repeated section responses');
+      if (responses.length === 1 && responses[0].ready) {
+        if (responses[0].error) throw error(responses[0].error);
+        return {url:path, markdown:responses[0].markdown};
+      }
+      if (state.loaded === 'true' && !responses.length) throw error('Loaded section lacks captured UI response');
+      await tick();
+    }
+  } catch (cause) {
+    // Best effort snapshot is diagnostic only, never evidence of saved markdown.
+    try { state = await snapshot(); } catch (_) {}
+    throw error(String(cause));
+  }
+}
+      // Install before navigation so an early/loading/loaded UI response is retained.
+      const capture=savedLazyCapture(page,target);
+      const lazyDeadline=Date.now()+45000;
+      try {
+      await page.bringToFront(); // Activate only the temporary read-only page.
+      await page.goto(target,{waitUntil:'commit',timeout:20000});
       const current=new URL(page.url());
       if (current.origin!==expected.origin || !/^\/nodes\/post\/(?:local-)?[1-9][0-9]*\/$/.test(current.pathname))
         throw new Error('Read-only confirmation is not on a task article');
@@ -1075,7 +1157,8 @@ def confirm_saved_sync(session, action, failed_result, original_result_path, out
         typeof payload.identity_title_exact==='string' && payload.identity_title_exact.trim() &&
         typeof payload.identity_category==='string' && payload.identity_category.trim();
       const expectedCategory=hasPreparedIdentity ? payload.identity_category : payload.database_category;
-      if (post.category!==expectedCategory) throw new Error('Saved database differs');
+      if (typeof post.category!=='string' || typeof expectedCategory!=='string' ||
+          post.category.toLowerCase()!==expectedCategory.toLowerCase()) throw new Error('Saved database differs');
       if (!payload.create) {
         const editId=new URL(payload.edit_url).pathname.match(/^\/nodes\/edit\/([1-9][0-9]*)\/$/);
         if (!editId || String(post.id)!==editId[1]) throw new Error('Saved article identity differs');
@@ -1089,14 +1172,13 @@ def confirm_saved_sync(session, action, failed_result, original_result_path, out
         await page.waitForFunction(n => document.querySelectorAll('details[data-component-details-url]:not([data-definition-library])').length === n,
           publicSections.length, {timeout:15000});
       const nodes=page.locator(publicSelector);
+      const allowedPaths=publicSections.map(key=>`/nodes/api/posts/${post.id}/component-section/${key}/`);
+      if (await nodes.count()!==allowedPaths.length) throw new Error('Saved lazy section count differs');
+      const seenPaths=new Set();
       for(let i=0;i<await nodes.count();i++) {
-        const node=nodes.nth(i), path=await node.getAttribute('data-component-details-url');
-        const responsePromise=page.waitForResponse(r=>new URL(r.url()).pathname===path,{timeout:20000});
-        await node.locator(':scope > summary').click({noWaitAfter:true});
-        const response=await responsePromise;
-        const part=await response.json();
-        if (!response.ok() || part.status!=='success') throw new Error('Saved lazy section could not load');
-        sections.push({url:path,markdown:part.markdown});
+        const section=await readSavedLazy(page,nodes.nth(i),i,capture,allowedPaths,lazyDeadline);
+        if (seenPaths.has(section.url)) throw new Error('Duplicate saved lazy section path');
+        seenPaths.add(section.url); sections.push(section);
       }
       const articleUrl=page.url();
       const downloadPage=await page.context().newPage();
@@ -1142,7 +1224,7 @@ def confirm_saved_sync(session, action, failed_result, original_result_path, out
       }
       return {url:articleUrl,id:post.id,category:post.category,title:post.title,content:post.content,documents,sections,
         ...(definitionLibrary ? {definition_library:definitionLibrary} : {})};
-      } finally { if (!reuseBoundPage) await page.close({runBeforeUnload:false}); }
+      } finally { capture.dispose(); await page.close({runBeforeUnload:false}); }
     }""".replace('PAYLOAD',json.dumps({
         **{k:payload.get(k) for k in ('create','post_url','edit_url','desired_title','attachments','database_category',
                                     'identity_title_exact','identity_category')},

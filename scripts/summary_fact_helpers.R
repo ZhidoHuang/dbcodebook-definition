@@ -503,6 +503,62 @@ summary_questionnaire_line <- function(question_id, question, details = characte
   list(parts = parts, questionnaire = TRUE)
 }
 
+# Preserve the authored order when a question contains a block-level table.
+summary_questionnaire_body_lines <- function(question_id, body) {
+  if (!is.list(body) || !length(body)) stop("问卷有序内容不能为空。")
+  lines <- list()
+  parts <- list(summary_strong_part(question_id), " ")
+  flush <- function() {
+    if (length(parts)) lines <<- c(lines, list(list(parts = parts, questionnaire = TRUE)))
+    parts <<- list()
+  }
+  for (token in body) {
+    if (!is.list(token) || is.null(token$type)) stop("问卷内容缺少类型。")
+    if (identical(token$type, "table")) {
+      flush()
+      lines <- c(lines, list(list(type = "questionnaire_table", block = token,
+                                  question_id = question_id)))
+    } else if (identical(token$type, "flow")) {
+      flush()
+      lines <- c(lines, list(list(type = "questionnaire_flow", text = token$text)))
+    } else if (identical(token$type, "question")) {
+      parts <- c(parts, list(summary_question_part(token$text, quote = FALSE)))
+    } else if (identical(token$type, "condition")) {
+      parts <- c(parts, list(list(type = "question_condition", value = token$text)))
+    } else if (identical(token$type, "option")) {
+      parts <- c(parts, list(summary_questionnaire_option(token$text, token$jump)))
+    } else if (token$type %in% c("note", "instruction")) {
+      parts <- c(parts, list(list(type = "question_detail", value = token$text,
+                                  role = "instruction", position = "after")))
+    } else stop("不支持的问卷内容类型：", token$type)
+  }
+  flush()
+  lines
+}
+
+summary_questionnaire_table <- function(block, question_id = NULL) {
+  header <- unlist(block$header, use.names = FALSE)
+  align <- unlist(block$align, use.names = FALSE)
+  if (!length(header) || length(align) != length(header) ||
+      any(!align %in% c("left", "center", "right"))) stop("问卷表格表头或对齐方式无效。")
+  render_row <- function(cells, tag) {
+    cells <- unlist(cells, use.names = FALSE)
+    if (length(cells) != length(header)) stop("问卷表格行的列数不一致。")
+    paste0("<tr>", paste0(vapply(seq_along(cells), function(i) {
+      paste0("<", tag, ' style="padding:4px 8px;border:1px solid #ddd;text-align:',
+             align[[i]], ';">', summary_render_inline_code(cells[[i]]), "</", tag, ">")
+    }, character(1)), collapse = ""), "</tr>")
+  }
+  paste0('<div style="margin:6px 0;overflow-x:auto;">',
+         '<table data-questionnaire-table="true"',
+         if (is.null(question_id)) ' data-questionnaire-design-table="true"' else
+           paste0(' data-questionnaire-question-id="', summary_escape_html(question_id), '"'),
+         ' style="border-collapse:collapse;font-size:0.92em;">',
+         "<thead>", render_row(header, "th"), "</thead><tbody>",
+         paste0(vapply(block$rows, render_row, character(1), tag = "td"), collapse = ""),
+         "</tbody></table></div>")
+}
+
 summary_period_heading_line <- function(text) {
   list(parts = list(as.character(text)), strong = TRUE, period_heading = TRUE)
 }
@@ -805,12 +861,20 @@ render_summary_selection_paragraph <- function(selection, theme_color) {
     )
   }
 
-  render_selection_lines <- function(lines) {
+  render_selection_lines <- function(lines, question_body = FALSE) {
     if (!is.list(lines) || length(lines) == 0) {
       stop("摘要第二信息区的 lines 必须是非空列表。")
     }
     rendered <- vapply(seq_along(lines), function(line_index) {
       line <- lines[[line_index]]
+      if (is.list(line) && identical(line$type, "questionnaire_block")) {
+        return(paste0('<div class="summary-questionnaire-line" data-summary-questionnaire-line="true" ',
+                      'style="line-height:1.7;text-indent:0;margin-bottom:0.75em;">',
+                      render_selection_lines(line$lines, question_body = TRUE), '</div>'))
+      }
+      if (is.list(line) && identical(line$type, "questionnaire_table")) {
+        return(summary_questionnaire_table(line$block, line$question_id))
+      }
       if (is.list(line) && identical(line$type, "questionnaire_flow")) {
         return(paste0('<pre data-questionnaire-flow="true" style="white-space:pre;overflow-x:auto;">',
                       summary_escape_html(line$text), '</pre>'))
@@ -888,7 +952,8 @@ render_summary_selection_paragraph <- function(selection, theme_color) {
       } else if (period_heading) {
         'display:block;text-indent:0;margin:0.9em 0 0.45em;'
       } else if (questionnaire) {
-        'display:block;line-height:1.7;text-indent:0;margin-bottom:0.75em;'
+        if (question_body) 'display:block;line-height:1.7;text-indent:0;'
+        else 'display:block;line-height:1.7;text-indent:0;margin-bottom:0.75em;'
       } else if (period_note_item && period_note_first) {
         'display:block;line-height:1.7;text-indent:0;margin-top:0.35em;'
       } else if (period_note_item) {
@@ -898,7 +963,7 @@ render_summary_selection_paragraph <- function(selection, theme_color) {
       } else {
         'display:block;'
       }
-      questionnaire_attr <- if (questionnaire) {
+      questionnaire_attr <- if (questionnaire && !question_body) {
         ' class="summary-questionnaire-line" data-summary-questionnaire-line="true"'
       } else {
         ''

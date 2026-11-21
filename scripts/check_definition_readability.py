@@ -19,7 +19,7 @@ from definition_display import resolve_display_policy
 from questionnaire_groups import period_keys, original_options, question_matches, unverified_question_periods
 from questionnaire_groups import validate_shared_option_rows
 from questionnaire_groups import question_identity, validate_display_titles
-from questionnaire_display import original_option_comparison
+from questionnaire_display import original_option_comparison, validate_uncoded_reference, validate_following_option_evidence
 from questionnaire_display import validate_display_sequence, display_route_destination
 from questionnaire_display import (requires_questionnaire_display, display_question, display_answers, cross_period_options,
     shared_question_info, referenced_options, referenced_jump_options,
@@ -288,11 +288,19 @@ def validate_questionnaire_rendering(
     cross_periods = []
     for period_node in document.find(lambda e: bool(e.attrs.get("data-raw-source-period"))):
         entries = []
+        scoped_entries = []
+        identities = {}
         for question_node in period_node.find(lambda e: e.attrs.get("data-summary-questionnaire-line") == "true"):
             ids = list(question_node.find(lambda e: e.attrs.get("data-summary-question-id") == "true"))
             if ids:
                 entries.append((display_id(ids[0]), [o.text() for o in question_node.find(
                     lambda e: e.attrs.get("data-summary-question-option") == "true")]))
+                scoped_entries.append((*entries[-1], question_block_text(question_node)))
+                identities[display_id(ids[0])] = ids[0].text().strip()
+        validate_following_option_evidence(
+            period_node.attrs.get("data-label", period_node.attrs["data-raw-source-period"]),
+            period_node.attrs.get("data-questionnaire-module", ""), scoped_entries, evidence,
+            [x.get("period", "") for x in record.get("questionnaire_coverage", []) if x.get("status") != "not_applicable"], identities=identities)
         design = "\n".join(n.text() for n in period_node.find(lambda e: e.attrs.get("data-summary-period-note") == "true"))
         cross_periods.append((period_node.attrs.get("data-label", period_node.attrs["data-raw-source-period"]), entries, design,
                               period_node.attrs.get("data-questionnaire-module", "")))
@@ -416,8 +424,10 @@ def validate_questionnaire_rendering(
             inherited_jumps = referenced_jump_options(visible_id, jump_entries)
             cross_options = cross_period_options(question_block_text(node), section["label"], question_id,
                                                  [p[:3] for p in cross_periods if p[3] == section.get("module", "")])
-            if "uncoded_options" in item and (cross_options or referenced or shared_options):
+            if "uncoded_options" in item and (cross_options or shared_options):
                 fail(f"final note period {period} uncoded_options does not support shared or cross-period references")
+            if "uncoded_options" in item and referenced:
+                validate_uncoded_reference(item, record, period, visible_id, entries)
             if cross_options and (options or referenced or shared_options):
                 fail(f"final note period {period} repeats or ambiguously references cross-period options for {question_id}")
             if expected_jumps and line["instruction_count"] < 1 and not (shared_routes or inherited_jumps):
@@ -1248,7 +1258,7 @@ def validate_iso_datetime(value: object) -> str:
     return text
 
 
-def publication_supplementary_review(process_dir: Path, note_path: Path) -> dict | None:
+def publication_stage_review(process_dir: Path, input_path: Path, role: str) -> dict | None:
     """Validate a registered review without inventing one for existing work."""
     from execution_report import REPORT_NAME as EXECUTION_REPORT_NAME, validate_stage_review
 
@@ -1256,16 +1266,23 @@ def publication_supplementary_review(process_dir: Path, note_path: Path) -> dict
     if not path.is_file():
         return None
     report = json.loads(path.read_text(encoding="utf-8-sig"))
-    role = "成品补充审核"
     if role not in report.get("stage_reviews", {}):
         return None
     review = report["stage_reviews"][role]
     if (review.get("mode") != "independent" or not review.get("review_output")
             or not report.get("primary_agent_id") or not review.get("agent_id")
             or review["agent_id"] == report["primary_agent_id"]):
-        fail("成品补充审核需要独立代理和实际交付")
-    validate_stage_review(report, role, [note_path])
+        fail(role + "需要独立代理和实际交付")
+    validate_stage_review(report, role, [input_path])
     return {"role": role, "record": review}
+
+
+def publication_supplementary_review(process_dir: Path, note_path: Path) -> dict | None:
+    return publication_stage_review(process_dir, note_path, "成品补充审核")
+
+
+def publication_copy_review(process_dir: Path, formal_dir: Path) -> dict | None:
+    return publication_stage_review(process_dir, formal_dir / "文案.md", "文案内容审核")
 
 
 def validate_audit(
@@ -1296,6 +1313,7 @@ def validate_audit(
         result["supplementary_review"] = publication_supplementary_review(
             process_dir, formal_dir / result["artifacts"]["note"]["path"]
         )
+        result["copy_content_review"] = publication_copy_review(process_dir, formal_dir)
         result.update(status='PUBLISH_READY', checked_at=datetime.now(timezone.utc).isoformat())
         if write_report:
             write_json(report_path or process_dir / REPORT_NAME, result)
@@ -1506,6 +1524,7 @@ def validate_audit(
         "supplementary_review": publication_supplementary_review(
             process_dir, formal_dir / current_hashes["note"]["path"]
         ),
+        "copy_content_review": publication_copy_review(process_dir, formal_dir),
         "content_consistency": content_consistency,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -1576,6 +1595,7 @@ def verify_existing_readiness(
             current.get("reader_review"),
         ),
         ("supplementary_review", recorded.get("supplementary_review"), current.get("supplementary_review")),
+        ("copy_content_review", recorded.get("copy_content_review"), current.get("copy_content_review")),
         (
             "questionnaire_rendering",
             recorded.get("questionnaire_rendering"),
@@ -1621,6 +1641,7 @@ def verify_existing_readiness(
         "questionnaire_rendering": current["questionnaire_rendering"],
         "reader_review": current["reader_review"],
         "supplementary_review": current.get("supplementary_review"),
+        "copy_content_review": current.get("copy_content_review"),
         "verified_at": datetime.now(timezone.utc).isoformat(),
         "upload": upload,
     }

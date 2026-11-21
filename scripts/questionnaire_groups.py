@@ -19,10 +19,11 @@ def referenced_options(text, question_id, entries):
     # Compare visible identifiers; keep authored inline code in the output.
     text = re.sub(r"`([^`]+)`", r"\1", text)
     pattern = r"([A-Za-z0-9_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*(?:\s*、\s*[A-Za-z0-9_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)*)\s*的选项与\s*([A-Za-z0-9_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\s*相同。"
+    following_pattern = r"下列题目选项与\s*([A-Za-z0-9_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\s*相同。"
     ids = [entry[0] for entry in entries]
     targets = []
     covered = set()
-    for entry in entries:
+    for index, entry in enumerate(entries):
         visible = entry[2] if len(entry) > 2 else ""
         visible = re.sub(r"`([^`]+)`", r"\1", visible)
         def expand_range(match):
@@ -35,6 +36,16 @@ def referenced_options(text, question_id, entries):
             scope = [start[1] + str(i).zfill(len(start[2])) for i in range(int(start[2]) + 1, int(end[2]) + 1)]
             return "、".join(scope) + " 的选项与 " + first + " 相同。"
         visible = re.sub(r"([A-Za-z0-9_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\s*[–—-]\s*([A-Za-z0-9_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\s*的选项设置相同，(?:(?:该范围内的后续题目|下列题目)不再逐一展开选项|后续题目仅列有跳转的选项)。", expand_range, visible)
+        def expand_following(match):
+            # Expand only the checking view; keep the authored instruction intact.
+            source = match[1]
+            if source != entry[0] or not entry[1]:
+                raise ValueError("共同选项说明须放在完整展示选项的题目下：" + source)
+            scope = ids[index + 1:]
+            if not scope:
+                raise ValueError("下列题目须包含本题组、本时期后续已展示的题目")
+            return "、".join(scope) + " 的选项与 " + source + " 相同。"
+        visible = re.sub(following_pattern, expand_following, visible)
         for match in re.finditer(pattern, visible):
             scope, source = match.groups()
             scope = [x.strip() for x in scope.split("、")]
@@ -47,7 +58,7 @@ def referenced_options(text, question_id, entries):
             covered.update(scope)
             if question_id in scope:
                 targets.append(source)
-    target = option_reference(re.sub(pattern, "", text))
+    target = option_reference(re.sub(pattern, "", re.sub(following_pattern, "", text)))
     if target:
         targets.append(target)
     if len(targets) > 1:
@@ -248,11 +259,11 @@ def question_matches(title, identifier, period, evidence=None):
                for value in identifiers)
 
 
-def unverified_question_periods(label, identifiers, evidence, module="", survey_periods=None):
+def unverified_question_periods(label, identifiers, evidence, module="", survey_periods=None, check_all_labels=False):
     """Validate ranges against recorded survey periods, then each question's evidence."""
     has_wave_alias = any(re.search(r"[（(][^）)]*Wave\s*\d+", str(title), re.I)
                          for title in identifiers)
-    if not re.search(r"\d{4}\s*年?\s*[–—-]\s*\d{4}", label) and not has_wave_alias:
+    if not check_all_labels and not re.search(r"\d{4}\s*年?\s*[–—-]\s*\d{4}", label) and not has_wave_alias:
         return []
     errors = []
     declared = set(period_keys(label, survey_periods))

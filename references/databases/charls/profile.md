@@ -27,6 +27,7 @@
 - 个人与家庭来源同时下载时，保留原包的 `raw_data.csv` 和 `raw_data_household.csv`。成果检查按原字典 `File type` 的 `uniqID`、`householdID` 分别核对两份文件，并核对全部来源的联合范围。
 - 个人与社区来源使用原包的 `raw_data.csv`、`raw_data_psu.csv`，按 `uniqID`、`communityID` 分层核对及 `communityid + year` 连接。来源记录明确为 `source_role="join_identity"` 且未进入实际结果测量 mapping 的社区连接身份，可保持既有完整表不交付该键；原始键及全部业务来源仍须保留核验。
 - 家庭文件默认附带的 `respondent_id` 是答题人身份键。来源展示把实际存在且未定义为结果的该键作为来源终端。原包身份结构验证通过后，工作对象可以保留该键；它不计入定义结果。最终分析单位仍由主题方案决定。
+- 样本信息归档时期与实际访谈年不同时，可在来源记录声明 `analysis_period_mapping`：`kind=charls_archival_interview_year`、完整 `source_identity`、归档 `source_period`、下载别名 `year_column` 和允许的实际年份字符串数组 `periods`。声明须匹配来源组及原包字典；检查器从原包身份和实际年份推导键并要求实际访谈时间全部保留，未声明仍按原始身份验收。该声明参与来源方案和研究审查绑定。
 - 预载、上一波次信息、整理变量、辅助跳题来源和当期直接回答是不同证据身份。只有正式逻辑确实需要时才组合，并在用户材料中解释会影响理解的差异。
 
 ## 3. 主题事实边界

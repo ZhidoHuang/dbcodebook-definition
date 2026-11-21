@@ -8,8 +8,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from questionnaire_display import display_answers, cross_period_options
-from check_reader_copy import read_questionnaire_copy, questionnaire_copy_errors, route_matches
+from questionnaire_display import display_answers, cross_period_options, referenced_options
+from check_reader_copy import read_questionnaire_copy, questionnaire_copy_errors, questionnaire_text, route_matches
 from check_definition_readability import validate_questionnaire_rendering
 
 
@@ -56,7 +56,151 @@ def markup(text):
     return ''.join(sections)
 
 
+def following_fixture():
+    ids = ['DN004_CountryOfBirth', 'DN007_Citizenship', 'DN020']
+    record = evidence(['Wave 1'], qid=ids[0], jump=False)
+    record['questionnaire_evidence'].extend(
+        evidence(['Wave 1'], qid=qid, jump=False)['questionnaire_evidence'][0] for qid in ids[1:])
+    text = ('### Wave 1\n问卷设计说明。\n\n#### ' + ids[0]
+            + '\n请回答这个问题。\n- 1 是\n- 5 否\n'
+            '下列题目选项与 `DN004` 相同。\n\n'
+            + ''.join('#### ' + qid + '\n请回答这个问题。\n\n' for qid in ids[1:]))
+    return text, record
+
+
 class DisplayAnswersTests(unittest.TestCase):
+    def test_following_options_cover_each_later_question_without_rewriting(self):
+        text, record = following_fixture()
+        self.check_both(text, record, True)
+        period = next(iter(read_questionnaire_copy(text).values()))
+        questions = period['questions']
+        self.assertEqual(questions[0]['instructions'], ['下列题目选项与 `DN004` 相同。'])
+        self.assertEqual(questionnaire_text(period).count('下列题目选项与 `DN004` 相同。'), 1)
+        entries = [(q['id'], [o['text'] for o in q['options']], '\n'.join(q['instructions']))
+                   for q in questions]
+        self.assertEqual(referenced_options(questions[0]['instructions'][0], questions[0]['id'], entries), [])
+        for question in questions[1:]:
+            self.assertEqual(question['options'], [])
+            self.assertEqual(referenced_options('', question['id'], entries), ['1 是', '5 否'])
+        self.assertEqual(markup(text).count('下列题目选项与 `DN004` 相同。'), 1)
+        # Full original names and an ordinary numeric identifier remain readable.
+        self.check_both(text.replace('`DN004`', '`DN004_CountryOfBirth`'), record, True)
+        numeric_text = text
+        numeric_record = copy.deepcopy(record)
+        for original, numeric, item in zip(['DN004_CountryOfBirth', 'DN007_Citizenship', 'DN020'],
+                                           ['12', '14', '21'], numeric_record['questionnaire_evidence']):
+            numeric_text = numeric_text.replace(original, numeric)
+            item['question_id'] = numeric
+        self.check_both(numeric_text.replace('`DN004`', '12'), numeric_record, True)
+
+    def test_following_options_check_every_target_codes_labels_count_and_order(self):
+        text, record = following_fixture()
+        for target in (1, 2):
+            for change in ('code', 'label', 'count', 'order'):
+                changed = copy.deepcopy(record)
+                item = changed['questionnaire_evidence'][target]
+                if change == 'code':
+                    item['options'][0]['value'] = '2'
+                    item['display']['options'][0]['value'] = '2'
+                elif change == 'label':
+                    item['options'][0]['label'] = 'Other'
+                    item['display']['options'][0]['label'] = '其他'
+                elif change == 'count':
+                    item['options'].pop()
+                    item['display']['options'].pop()
+                else:
+                    item['options'].reverse()
+                    item['display']['options'].reverse()
+                with self.subTest(target=target, change=change):
+                    self.check_both(text, changed, False)
+
+    def test_following_options_cannot_cover_a_displayed_question_without_evidence(self):
+        text, record = following_fixture()
+        self.check_both(text + '#### DN099\n额外问题。\n', record, False)
+        for missing in (0, 1, 2):
+            changed = copy.deepcopy(record)
+            changed['questionnaire_evidence'].pop(missing)
+            self.check_both(text, changed, False)
+
+    def test_following_options_reuse_verified_biennial_period_coverage(self):
+        text, record = following_fixture()
+        years = ['2004', '2006', '2008']
+        record['questionnaire_coverage'] = [dict(period=year, status='questionnaire') for year in years]
+        for item in record['questionnaire_evidence']:
+            item['periods'] = years[:]
+        text = text.replace('Wave 1', '2004–2008 年')
+        self.check_both(text, record, True)
+        record['questionnaire_evidence'][-1]['periods'].remove('2006')
+        self.check_both(text, record, False)
+
+    def test_following_options_start_after_their_source(self):
+        text, record = following_fixture()
+        previous = evidence(['Wave 1'], qid='DN001', jump=False)['questionnaire_evidence'][0]
+        record['questionnaire_evidence'].insert(0, previous)
+        text = text.replace('#### DN004_CountryOfBirth',
+                            '#### DN001\n请回答这个问题。\n- 1 是\n- 5 否\n\n#### DN004_CountryOfBirth')
+        self.check_both(text, record, True)
+        period = next(iter(read_questionnaire_copy(text).values()))
+        entries = [(q['id'], [o['text'] for o in q['options']], '\n'.join(q['instructions']))
+                   for q in period['questions']]
+        self.assertEqual(referenced_options('', 'DN001', entries), [])
+
+    def test_following_options_cannot_include_count_or_date_questions(self):
+        text, record = following_fixture()
+        source_value = copy.deepcopy(record)
+        source_value['questionnaire_evidence'][0].update(response_type='open_value')
+        self.check_both(text, source_value, False)
+        for stem in ('请填写物品数量。', '请填写购买日期。'):
+            changed = copy.deepcopy(record)
+            last = changed['questionnaire_evidence'][-1]
+            last.update(response_type='open_value', options=[])
+            last['display'].update(question_text=stem, options=[])
+            changed_text = text.replace('#### DN020\n请回答这个问题。', '#### DN020\n' + stem)
+            self.check_both(changed_text, changed, False)
+            # An explicitly named subset preserves the additional value/date question.
+            self.check_both(changed_text.replace('下列题目选项与 `DN004` 相同。',
+                                               'DN007 的选项与 DN004 相同。'), changed, True)
+            self.check_both(changed_text.replace('#### DN020\n' + stem, ''), changed, False)
+
+    def test_following_options_require_local_source_and_nonempty_later_scope(self):
+        text, record = following_fixture()
+        short = '下列题目选项与 `DN004` 相同。'
+        bad_texts = [text.replace('`DN004` 相同', '`DN020` 相同'),
+                     text.replace('- 1 是\n- 5 否\n', ''),
+                     text.replace(short + '\n', '').rstrip() + '\n' + short + '\n',
+                     text.replace(short, short + '\nDN020 的选项与 DN004 相同。'),
+                     text.replace('#### DN007_Citizenship', '### Wave 2\n问卷设计说明。\n\n#### DN007_Citizenship'),
+                     text.replace('#### DN007_Citizenship', '### 其他题组\n#### Wave 1\n##### 问卷设计\n说明。\n##### DN007_Citizenship')]
+        for bad in bad_texts:
+            with self.subTest(text=bad), self.assertRaises(ValueError):
+                read_questionnaire_copy(bad)
+        # Independently exercise malformed visible references after generation.
+        good_html = markup(text)
+        for bad_html in (good_html.replace('`DN004` 相同', '`DN020` 相同'),
+                         good_html.replace(short, short + 'DN020 的选项与 DN004 相同。')):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder)
+                (path/'definition_search_record.json').write_text(json.dumps(record), encoding='utf-8')
+                (path/'note.md').write_text(bad_html, encoding='utf-8')
+                with self.assertRaises((ValueError, SystemExit)):
+                    validate_questionnaire_rendering(path, path, 'note.md')
+
+    def test_following_options_do_not_inherit_source_or_target_jumps(self):
+        text, record = following_fixture()
+        source = record['questionnaire_evidence'][0]
+        source['skip_logic'] = [{'when': '5 No', 'destination': 'DN020'}]
+        source['display']['skip_logic'] = [{'source_index': 0, 'when': '5 否', 'destination': '跳至 DN020'}]
+        routed_text = text.replace('- 5 否\n', '- 5 否 → 跳至 DN020\n')
+        self.check_both(routed_text, record, True)
+        later = record['questionnaire_evidence'][1]
+        later['skip_logic'] = [{'when': '5 No', 'destination': 'DN099'}]
+        later['display']['skip_logic'] = [{'source_index': 0, 'when': '5 否', 'destination': '跳至 DN099'}]
+        self.check_both(routed_text, record, False)
+        own_jump = routed_text.replace('#### DN007_Citizenship\n请回答这个问题。',
+                                      '#### DN007_Citizenship\n请回答这个问题。\n- 5 否 → 跳至 DN099')
+        self.check_both(own_jump, record, True)
+        self.check_both(own_jump.replace('否 → 跳至 DN099', '否 → 跳至 DN020'), record, False)
+
     def test_explicit_omission_keeps_evidence(self):
         record = evidence(['Wave 1'])
         record['questionnaire_evidence'][0].update(display_required=False,
