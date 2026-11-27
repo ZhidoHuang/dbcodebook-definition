@@ -835,6 +835,44 @@ def observe_sync(session, action, failed_result, wait_ms=10000):
           timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
         })]); } finally {clearTimeout(timer);}
       }
+      // A response can arrive after the original wait ended. Read only that
+      // completed request; retain the timeout and the normal pending guard.
+      const editId = target.edit_path?.match(/^\/nodes\/edit\/([1-9][0-9]*)\/$/)?.[1];
+      if (expectedScope.step === 'submit' && receipt.state === 'completed' &&
+          receipt.submission_requested === true && editId &&
+          receipt.result?.status === 'SUBMISSION_UNCERTAIN' && !receipt.result.save_response &&
+          ['edit_url_verified','title_verified','body_verified','attachment_order_verified']
+            .every(key => receipt.verified?.[key] === true) && typeof page.requests === 'function') {
+        const start = Date.parse(receipt.started_at), end = Date.parse(receipt.finished_at);
+        const updateUrl = new URL(`/nodes/api/posts/${editId}/update/`, target.origin).href;
+        const candidates = (await page.requests()).filter(request => {
+          const timing = request.timing();
+          return request.method() === 'PUT' && request.url() === updateUrl &&
+            Number.isFinite(start) && Number.isFinite(end) && start <= end &&
+            timing.startTime >= start && timing.startTime <= end;
+        });
+        if (candidates.length === 1 && candidates[0].timing().responseEnd >= 0) {
+          const request = candidates[0], response = await request.response();
+          if (response && response.request() === request &&
+              (response.status() >= 400 || (response.status() >= 200 && response.status() < 300))) {
+            const save = {url:response.url(), method:request.method(), http_status:response.status(),
+              request_timing:request.timing(), observed_at:new Date().toISOString()};
+            try {
+              const body = await response.json();
+              save.status = body.status ?? null; save.message = body.message ?? null;
+            } catch (error) { save.body_error = String(error); }
+            if (response.status() >= 400) {
+              receipt.result = {...receipt.result, ok:false, status:'SYNC_SAVE_REJECTED',
+                save_response:save, error:save.message || `HTTP ${save.http_status}`,
+                late_save_response_observed:true, next_action:'retry_same_workflow',
+                original_timeout_result:receipt.result};
+            } else {
+              receipt.result = {...receipt.result, save_response:save,
+                late_save_response_observed:true};
+            }
+          }
+        }
+      }
       let returnedPost=null, returnedUrl=null;
       const save = receipt.result?.save_response;
       const endedWithResponse = receipt.state==='completed' && receipt.result?.status==='SUBMISSION_UNCERTAIN'
@@ -864,6 +902,7 @@ def observe_sync(session, action, failed_result, wait_ms=10000):
     }'''.replace('RECEIPT',json.dumps(receipt_id)).replace('TAB',json.dumps(session.tab_id))
             .replace('SCOPE',json.dumps(expected_scope)).replace('WAIT_MS',str(wait_ms))
             .replace('TARGET',json.dumps({'origin': urlsplit(payload['edit_url']).scheme + '://' + urlsplit(payload['edit_url']).netloc,
+                                           'edit_path': urlsplit(payload['edit_url']).path,
                                            'path': urlsplit(payload.get('post_url') or '').path,
                                            'create': bool(payload.get('create'))})))
     finally:
@@ -1061,10 +1100,12 @@ def confirm_saved_sync(session, action, failed_result, original_result_path, out
       // Always isolate confirmation controls from the user's original page.
       const reuseBoundPage=false;
       const page=await boundPage.context().newPage();
-function savedLazyCapture(page, article) {
+function savedLazyCapture(page, article, preparedInternalId=null) {
   const target = new URL(article);
-  const id = target.pathname.match(/^\/nodes\/post\/(?:local-)?([1-9][0-9]*)\/$/)?.[1];
-  if (!id) throw new Error('No confirmed article URL');
+  const publicId = target.pathname.match(/^\/nodes\/post\/(?:local-)?([1-9][0-9]*)\/$/)?.[1];
+  if (!publicId) throw new Error('No confirmed article URL');
+  const id = preparedInternalId === null ? publicId : String(preparedInternalId);
+  if (!/^[1-9][0-9]*$/.test(id)) throw new Error('Invalid prepared internal article ID');
   const records = new Map();
   const accepts = value => {
     const url = new URL(value, target);
@@ -1141,7 +1182,9 @@ async function readSavedLazy(page, node, index, capture, allowedPaths, deadline)
   }
 }
       // Install before navigation so an early/loading/loaded UI response is retained.
-      const capture=savedLazyCapture(page,target);
+      const preparedEditor = payload.create ? null : new URL(payload.edit_url).pathname.match(/^\/nodes\/edit\/([1-9][0-9]*)\/$/);
+      if (!payload.create && !preparedEditor) throw new Error('Missing prepared editor identity');
+      const capture=savedLazyCapture(page,target,payload.create ? null : preparedEditor[1]);
       const lazyDeadline=Date.now()+45000;
       try {
       await page.bringToFront(); // Activate only the temporary read-only page.

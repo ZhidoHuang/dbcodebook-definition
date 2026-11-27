@@ -43,6 +43,9 @@ def fixture(name,variant=None):
     if variant=='period':repeat[0][1:4]=['2020_A','A','2020']
     if variant=='rowindex':repeat[1][0]='1'
     if variant=='source_id':repeat[0][1]='2018_A'
+    if variant=='decimal':
+        for row in primary:row[2]+='.0'
+        for row in repeat:row[3]+='.00'
     cb=[['age (Core data)','만나이','年龄','uniqID','age']]+[[f'{o} (Dietary recall second day)',o,o,'reID',a] for o,a in zip(originals,aliases)]
     write_csv(directory/'raw_data.csv',[*KEYS,'age'],primary)
     write_csv(directory/MEMBER,['RowIndex',*KEYS,*aliases],repeat)
@@ -89,6 +92,26 @@ index=fixture('04_rowindex','rowindex');rejects('original RowIndex sequence inva
 identity=fixture('05_wrong_id','source_id');rejects('source ID differs from year_id',lambda:contract(identity))
 unsupported=copy.deepcopy(plan);unsupported['knhanes_person_aggregation']['source_file']='Physical activity monitor'
 rejects('unresearched repeat family',lambda:expected_person_summaries(d,unsupported,contract(d)))
+decimal=fixture('06_decimal_year','decimal')
+before_decimal={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in decimal.iterdir()}
+expected_decimal,specs_decimal,stats_decimal=expected_person_summaries(decimal,plan,contract(decimal))
+assert expected_decimal==manual and stats_decimal['conflict_person_visits']==1
+numeric_year_rows=[[key[0],key[1],float(key[2]),*values.values()] for key,values in manual.items()]
+assert validate_summary_cells(header,numeric_year_rows,expected_decimal,specs_decimal)['differences']==0
+assert before_decimal=={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in decimal.iterdir()}
+results.append({'case':'decimal core/repeated years and numeric workbook years normalize for comparison only','status':'PASS'})
+import check_definition_output as output
+identity_results=[]
+output.check_identity_values(decimal/'raw_data.csv',list(KEYS)+['age'],[header,*numeric_year_rows],header,identity_results,'knhanes',
+ raw_paths=[decimal/'raw_data.csv',decimal/MEMBER],source_record=plan)
+assert not any(x.get('ok') is False for x in identity_results),identity_results
+results.append({'case':'day-two output identity order accepts equivalent numeric workbook years','status':'PASS'})
+wrong_year=copy.deepcopy(numeric_year_rows);wrong_year[0][2]='2019.5'
+rejects('day-two workbook fractional year',lambda:validate_summary_cells(header,wrong_year,expected_decimal,specs_decimal))
+extra_primary=fixture('07_duplicate_spelling','decimal');c=contract(extra_primary)
+with (extra_primary/'raw_data.csv').open('a',encoding='utf-8',newline='') as stream:
+    csv.writer(stream).writerow(['2019_A','A','2019',40])
+rejects('equivalent-year primary duplicate under aggregation',lambda:expected_person_summaries(extra_primary,plan,c))
 report={'status':'CANDIDATE_UNIT_TESTS_PASS','cases':results,'case_count':len(results),
  'scope':'Only synthetic fixtures and the bounded Python aggregation/check proposal; no real export, public-R integration, shared install or full production acceptance.',
  'shared_files_modified':False,'real_data_used':False}

@@ -126,7 +126,7 @@ def _destination_ids(text, registered=()):
 
 
 def _question_alias(identifier):
-    match = re.fullmatch(r"([A-Z]+\d+)(?:_[A-Za-z0-9_]+)?", str(identifier))
+    match = re.fullmatch(r"([A-Z]+\d+)(?:_[A-Za-z0-9_]*)?", str(identifier))
     return match[1] if match else str(identifier)
 
 

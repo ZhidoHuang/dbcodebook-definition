@@ -123,7 +123,19 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
       }
     }
     sources <- unname(targets[names(targets) != "name_z"])
-    if (!length(sources) || anyDuplicated(sources) ||
+    auxiliary_plan <- record$mhas_primary_auxiliary
+    if (!is.null(auxiliary_plan)) {
+    auxiliary_root <- Sys.getenv("DBCODEBOOK_DEFINITION_SKILL_ROOT")
+    if (!nzchar(auxiliary_root)) {
+      auxiliary_home <- Sys.getenv("CODEX_HOME")
+      if (!nzchar(auxiliary_home)) auxiliary_home <- file.path(path.expand("~"),".codex")
+      auxiliary_root <- file.path(auxiliary_home,"skills","dbcodebook-definition")
+    }
+    source(file.path(auxiliary_root,"scripts","mhas_primary_auxiliary.R"),local=TRUE)
+      mhas_validate_primary_auxiliary(auxiliary_plan,record)
+      if (!setequal(sources,c(auxiliary_plan$primary_file,auxiliary_plan$auxiliary_file)) || anyDuplicated(sources))
+        stop("MHAS auxiliary reads differ from the bound native file pair.")
+    } else if (!length(sources) || anyDuplicated(sources) ||
         !(all(sources %in% questionnaire_files) || all(sources %in% biomarker_files))) stop("Invalid MHAS source-file combination.")
   }
   if (toupper(database) %in% c("CHNS", "NHANES")) {
@@ -145,17 +157,42 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
     }
   }
   if (toupper(database) == "HRS") {
+    registry_path <- file.path(Sys.getenv("DBCODEBOOK_DEFINITION_SKILL_ROOT", unset = "."),
+      "references/databases/hrs/cross-wave-files.json")
+    cross_files <- if (file.exists(registry_path)) jsonlite::fromJSON(registry_path)$files else list()
+    cross_members <- if (length(cross_files)) paste0("raw_data_", names(cross_files), ".csv") else character()
+    names(cross_members) <- names(cross_files)
+    hrs_other_members <- unname(cross_members[unlist(cross_files) == "uniqOtherID"])
+    separate_members <- unname(cross_members[file.exists(file.path(source_dir, cross_members))])
+    if (length(separate_members) && !file.exists(file.path(source_dir, "raw_data.csv")))
+      targets <- c(name_z = "raw_codebook.csv")
     allowed <- paste0("raw_data_repeat_ADAMS_MEDICAL_CONDITIONS_",
       c("INITIAL_VISIT_CONDITION", "FOLLOW_UP_VISIT_CONDITION"), ".csv")
     internet_member <- "raw_data_repeat_INTERNET_SURVEY_INTERNET_QUESTIONNAIRE_RESPONDENT.csv"
-    allowed <- c(allowed, internet_member)
+    allowed <- c(allowed, internet_member, separate_members)
     for (expr in as.list(expressions)) {
       if (is.call(expr) && (identical(expr[[1]], as.name("<-")) || identical(expr[[1]], as.name("="))) &&
           is.symbol(expr[[2]]) && is.call(expr[[3]]) && identical(expr[[3]][[1]], as.name("read.csv"))) {
         args <- as.list(expr[[3]])[-1]
         if (length(args) && is.character(args[[1]]) && length(args[[1]]) == 1L &&
             grepl("^raw_data_.+\\.csv$", args[[1]])) {
-          if (!args[[1]] %in% allowed) stop("Unsupported HRS repeated source file")
+          if (!args[[1]] %in% allowed) stop("Unsupported HRS source file")
+          if (args[[1]] %in% separate_members) {
+            if (!nzchar(source_record_path) || !identical(toupper(record$database), "HRS"))
+              stop("HRS cross-wave read requires its current source record")
+            family <- names(cross_members)[match(args[[1]], cross_members)]
+            dictionary <- read.csv(file.path(source_dir, "raw_codebook.csv"), check.names = FALSE)
+            if (!all(c("Variable", "newname", "File type") %in% names(dictionary)))
+              stop("HRS cross-wave read requires its source dictionary")
+            selected <- dictionary[endsWith(dictionary$Variable, paste0(" (", family, ")")), , drop = FALSE]
+            declared <- unique(unlist(lapply(record$source_groups, function(group) {
+              if (length(group$source_identities) != length(group$raw_variables)) return(character())
+              paste(unlist(group$source_identities), unlist(group$raw_variables), sep = "|alias|")
+            }), use.names = FALSE))
+            if (!nrow(selected) || any(selected[["File type"]] != cross_files[[family]]) ||
+                !all(paste(selected$Variable, selected$newname, sep = "|alias|") %in% declared))
+              stop("HRS cross-wave dictionary and current source record disagree")
+          }
           if (identical(args[[1]], internet_member)) {
             if (!nzchar(source_record_path) || !identical(toupper(record$database), "HRS"))
               stop("Internet repeat requires its current HRS source record")
@@ -177,6 +214,7 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
       }
     }
     if (anyDuplicated(unname(targets))) stop("Duplicated HRS source-file read")
+    if (!all(separate_members %in% unname(targets))) stop("Missing HRS cross-wave source read")
   }
   for (target in names(targets)) {
     assignments <- Filter(function(x) {
@@ -227,9 +265,20 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
       if (!all(required %in% ids)) stop("CHNS must preserve personal identities as character at read time")
       if (target != "dt" && any(ids != "IDind")) stop("CHNS static reads permit only IDind colClasses")
     }
+    if (toupper(database)=="MHAS" && !is.null(record$mhas_primary_auxiliary) && target!="name_z") {
+      source_header <- names(read.csv(file.path(source_dir,targets[[target]]),nrows=0L))
+      if (!all(intersect(source_header,identity_names) %in% ids))
+        stop("MHAS primary/auxiliary reads must preserve every actual default identity as character.")
+    }
     allowed_ids <- identity_names
     if (toupper(database) == "HRS" && target != "name_z") {
-      if (!all(c("HHID", "PN") %in% ids)) stop("HRS must preserve both person keys as character")
+      if (targets[[target]] %in% hrs_other_members) {
+        if (!all(c("HHID", "LOPN", "STORY") %in% ids)) stop("HRS linkage-history keys must remain character")
+        allowed_ids <- c("Other_Person_ID", "Wave_id", "HHID", "LOPN", "STORY")
+      } else {
+        if (!all(c("HHID", "PN") %in% ids)) stop("HRS must preserve both person keys as character")
+        if (targets[[target]] %in% separate_members) allowed_ids <- c(allowed_ids, "ID", "Wave_id")
+      }
       # These official ADAMS ICD fields are Character; numeric inference loses code text.
       dictionary_path <- file.path(source_dir, "raw_codebook.csv")
       raw_path <- file.path(source_dir, targets[[target]])
@@ -260,10 +309,13 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
       }
     }
     # Tracker export defaults are metadata identities, not arbitrary OV business columns.
-    if (toupper(database) == "HRS" && target == "dt" && nzchar(source_record_path)) {
+    if (toupper(database) == "HRS" && target != "name_z" && nzchar(source_record_path)) {
       tracker_file <- "TRACKER_FILE_HRS_2022_EARLY_RELEASE_TRACKER_FILE_VERSION_2_RESPONDENT"
       defaults <- c("OVHHID", "OVPN", "OVRESULT", "OVYEAR")
       raw_path <- file.path(source_dir, targets[[target]])
+      tracker_member <- paste0("raw_data_", tracker_file, ".csv")
+      tracker_at_target <- identical(targets[[target]],
+        if (file.exists(file.path(source_dir, tracker_member))) tracker_member else "raw_data.csv")
       dictionary_path <- file.path(source_dir, "raw_codebook.csv")
       if (identical(toupper(record$database), "HRS") &&
           file.exists(raw_path) && file.exists(dictionary_path)) {
@@ -280,7 +332,7 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
             aliases[[i]] %in% defaults &&
               identical(identities[[i]], paste0(aliases[[i]], " (", tracker_file, ")")), logical(1))]
         }), use.names = FALSE))
-        if (any(business_sources %in% unlist(lapply(record$source_groups, `[[`, "source_identities"), use.names = FALSE)) &&
+        if (tracker_at_target && any(business_sources %in% unlist(lapply(record$source_groups, `[[`, "source_identities"), use.names = FALSE)) &&
             all(defaults %in% header) &&
             all(defaults %in% declared_defaults)) allowed_ids <- c(allowed_ids, "OVHHID", "OVPN")
       }

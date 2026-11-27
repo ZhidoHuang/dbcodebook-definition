@@ -1,4 +1,4 @@
-"""Full HRS Tracker columns exported automatically; scoped by full file identity."""
+"""Full HRS source-file transport, scoped by complete dictionary identities."""
 import csv
 import json
 import hashlib
@@ -8,6 +8,103 @@ from pathlib import Path
 
 TRACKER_FILE = "TRACKER_FILE_HRS_2022_EARLY_RELEASE_TRACKER_FILE_VERSION_2_RESPONDENT"
 TRACKER_DEFAULTS = {"OVHHID", "OVPN", "OVRESULT", "OVYEAR"}
+CROSS_WAVE_FILES = json.loads((Path(__file__).resolve().parents[1] /
+    "references/databases/hrs/cross-wave-files.json").read_text(encoding="utf-8"))["files"]
+UNIQUE_IDENTITIES = {
+    "uniqPersonID": ("ID", "HHID", "PN", "Wave_id"),
+    "uniqOtherID": ("Other_Person_ID", "Wave_id", "HHID", "LOPN", "STORY"),
+}
+
+
+def cross_wave_member(family):
+    return f"raw_data_{family}.csv"
+
+
+def validate_package(directory, members=None, expected_vars=None, *,
+                     legacy_package=False, allow_merged=True):
+    """Check source placement, unique keys and exact business-column coverage.
+
+    Old person-wide mixed exports remain readable for comparison. Fresh downloads
+    require each selected cross-wave source in its own unchanged source file.
+    """
+    directory = Path(directory)
+    members = list(members) if members is not None else sorted(p.name for p in directory.glob("raw_data*.csv"))
+    with (directory / "raw_codebook.csv").open(encoding="utf-8-sig", newline="") as handle:
+        sources = list(csv.DictReader(handle))
+    aliases, families = [], {}
+    for source in sources:
+        match = re.fullmatch(r".+ \(([^()]+)\)", source.get("Variable", ""))
+        alias = source.get("newname") or source.get("Variable", "")
+        if not match or not alias or alias in aliases:
+            raise ValueError("HRS dictionary requires unique aliases and complete source identities")
+        family = match[1]
+        if family in CROSS_WAVE_FILES and source.get("File type") != CROSS_WAVE_FILES[family]:
+            raise ValueError("HRS cross-wave dictionary File type differs: " + family)
+        aliases.append(alias)
+        families.setdefault(family, []).append(alias)
+    if expected_vars is not None and (len(set(expected_vars)) != len(expected_vars) or set(expected_vars) != set(aliases)):
+        raise ValueError("HRS selection and dictionary aliases differ")
+    independent = {cross_wave_member(f): f for f in families if f in CROSS_WAVE_FILES}
+    repeated = {f"raw_data_repeat_{f}.csv": f for f in families if f in HRS_REPEAT_FILES}
+    supported = {"raw_data.csv"} | set(independent) | set(repeated)
+    if not members or len(members) != len(set(members)) or set(members) - supported:
+        raise ValueError("Unsupported HRS source files: " + ", ".join(sorted(set(members) - supported)))
+    split = bool(set(members) & set(independent))
+    assigned = {}
+    for family, names in families.items():
+        if family in CROSS_WAVE_FILES and (split or not allow_merged or CROSS_WAVE_FILES[family] != "uniqPersonID"):
+            member = cross_wave_member(family)
+        elif family in HRS_REPEAT_FILES:
+            member = f"raw_data_repeat_{family}.csv"
+        else:
+            if any(row.get("File type", "uniqPersonID") != "uniqPersonID" for row in sources
+                   if row.get("newname", row.get("Variable")) in names):
+                raise ValueError("Unsupported HRS ordinary source type: " + family)
+            member = "raw_data.csv"
+        assigned.setdefault(member, []).extend(names)
+    if set(members) != set(assigned):
+        raise ValueError("HRS selected source files differ; missing=" + str(sorted(set(assigned) - set(members))) +
+                         ", extra=" + str(sorted(set(members) - set(assigned))))
+    defaults = set()
+    tracker_member = cross_wave_member(TRACKER_FILE) if split else "raw_data.csv"
+    reports = {}
+    lowercase_periods = documented_lowercase_periods(directory)
+    for member in members:
+        family = independent.get(member)
+        kind = CROSS_WAVE_FILES[family] if family else "uniqPersonID"
+        identities = set(UNIQUE_IDENTITIES[kind])
+        with (directory / member).open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            header = reader.fieldnames or []
+            if len(header) != len(set(header)):
+                raise ValueError("HRS source contains duplicated columns: " + member)
+            if member in repeated:
+                identities |= validate_hrs_repeat(directory, member, header)
+            elif header[:len(UNIQUE_IDENTITIES[kind])] != list(UNIQUE_IDENTITIES[kind]):
+                raise ValueError("HRS source must retain its original identity columns: " + member)
+            if TRACKER_FILE in families and member == tracker_member:
+                defaults = validate_defaults(directory / "raw_codebook.csv", header,
+                                             legacy_package=legacy_package and not split)
+                identities |= defaults
+            business = [name for name in header if name not in identities]
+            if len(business) != len(assigned[member]) or set(business) != set(assigned[member]):
+                raise ValueError("HRS source columns differ from its dictionary family: " + member)
+            keys, count = set(), 0
+            for row in reader:
+                count += 1
+                if member not in repeated:
+                    key = row[UNIQUE_IDENTITIES[kind][0]]
+                    if not key or key in keys:
+                        raise ValueError("HRS unique source has missing or duplicated primary keys: " + member)
+                    keys.add(key)
+                    if kind == "uniqPersonID":
+                        person_identity(row, lowercase_periods)
+            reports[member] = {"header": header, "rows": count, "cols": len(header),
+                               "identity_columns": [x for x in header if x in identities],
+                               "data_vars": business, "source_families": [f for f, names in families.items()
+                                   if set(names) & set(assigned[member])]}
+    return {"files": reports, "tracker_defaults": sorted(defaults),
+            "layout": "independent_cross_wave" if split else "merged_person"}
 
 
 def documented_lowercase_periods(directory):

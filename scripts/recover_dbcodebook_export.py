@@ -352,7 +352,12 @@ def validate_data_members(
     out_dir: Path,
     data_members: Iterable[str],
     expected_vars: Iterable[str],
+    database: str | None = None,
 ) -> dict[str, dict]:
+    data_members = list(data_members)
+    if database == "hrs":
+        from hrs_export_contract import validate_package
+        return validate_package(out_dir, data_members, list(expected_vars))["files"]
     expected = list(expected_vars)
     expected_set = set(expected)
     found_in: dict[str, list[str]] = {name: [] for name in expected}
@@ -431,6 +436,11 @@ def inspect_archive(archive_path: Path, expected: list[str], database: str | Non
     with tempfile.TemporaryDirectory(prefix="dbcodebook_check_") as temp:
         staging = Path(temp)
         names, members = install_archive(archive_path, staging)
+        if database == "hrs":
+            from hrs_export_contract import validate_package
+            contract = validate_package(staging, members, expected, allow_merged=False)
+            return {"zip_members": names, "codebook": validate_codebook(staging, expected),
+                    "data": contract["files"]}
         if database == 'nhis':
             from nhis_export_contract import validate_package
             if selection is None:
@@ -450,7 +460,8 @@ def inspect_archive(archive_path: Path, expected: list[str], database: str | Non
                     "data": contract.get('files', {"raw_data.csv": contract})}
         if database == "mhas":
             from mhas_export_contract import validate_package, RAW_NAME
-            contract = validate_package(staging, members, expected)
+            source_record = selection.get("source_record") if selection is not None else None
+            contract = validate_package(staging, members, expected, source_record)
             return {"zip_members": names, "codebook": validate_codebook(staging, expected),
                     "data": contract.get('files', {RAW_NAME: contract})}
         if database == "knhanes":
@@ -525,6 +536,9 @@ def prepare_download(args: argparse.Namespace) -> dict:
         from nhis_export_contract import require_context, build_selection
         require_context(record, dataset_id)
         selection = build_selection(record, database_page_url(args.base_url, 'nhis', dataset_id=dataset_id))
+    if args.database == 'mhas' and record.get('mhas_primary_auxiliary') is not None:
+        from mhas_scoped_selection import build_raw
+        selection = build_raw(record, record['dbcodebook_url'])
     check_output_replacement(args.out, args.overwrite)
     if args.snapshot_file.exists():
         raise ValueError("Snapshot file must be new; preserve the previous attempt and use a new snapshot filename.")
@@ -534,6 +548,8 @@ def prepare_download(args: argparse.Namespace) -> dict:
     snapshot.update(database=args.database, language=language)
     if args.database == 'nhis':
         snapshot.update(dataset_id=dataset_id, nhis_selection=selection)
+    if args.database == 'mhas' and selection is not None:
+        snapshot['mhas_selection'] = selection
     attempt_id = str(uuid.uuid4())
     snapshot["attempt_id"] = attempt_id
     args.snapshot_file.parent.mkdir(parents=True, exist_ok=True)
@@ -574,6 +590,8 @@ def wait_for_download(directory: Path, baseline: dict, expected: list[str],
         require_context(baseline, language)
     if database == 'nhis' and (baseline.get('dataset_id') != dataset_id or baseline.get('nhis_selection') != selection):
         raise ValueError('NHIS dataset or exact selection changed after download preparation')
+    if database == 'mhas' and baseline.get('mhas_selection') != selection:
+        raise ValueError('MHAS primary/auxiliary source-bound selection changed after preparation')
     started = time.monotonic()
     previous = {}
     checked = {}
@@ -593,7 +611,7 @@ def wait_for_download(directory: Path, baseline: dict, expected: list[str],
             if key not in checked:
                 try:
                     with contextlib.redirect_stderr(io.StringIO()):
-                        report = (inspect_archive(directory / name, expected, database, language, dataset_id, selection) if database == 'nhis' else
+                        report = (inspect_archive(directory / name, expected, database, language, dataset_id, selection) if database in ('nhis', 'mhas') else
                                   inspect_archive(directory / name, expected, database, language) if database else inspect_archive(directory / name, expected))
                     # A concurrent write invalidates this inspection.
                     after = (directory / name).stat()
@@ -709,6 +727,11 @@ def main() -> int:
             record = json.loads((args.expect_vars_file.parent/'definition_search_record.json').read_text(encoding='utf-8-sig'))
             require_context(record, args.dataset_id)
             selection = build_selection(record, record['dbcodebook_url'])
+        if args.database == 'mhas':
+            record = json.loads((args.expect_vars_file.parent/'definition_search_record.json').read_text(encoding='utf-8-sig'))
+            if record.get('mhas_primary_auxiliary') is not None:
+                from mhas_scoped_selection import build_raw
+                selection = build_raw(record, record['dbcodebook_url'])
         archive_path = args.archive
         if args.watch_downloads:
             baseline = json.loads(args.snapshot_file.read_text(encoding="utf-8"))

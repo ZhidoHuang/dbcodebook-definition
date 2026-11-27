@@ -105,6 +105,8 @@ def validate_action(action):
 
 def build_raw(record, url):
     """Select physical columns; keep adopted business periods as separate evidence."""
+    from mhas_primary_auxiliary import validate_record
+    auxiliary_plan = validate_record(record)
     scope = record['mhas_selection']
     digest = scope.get('dictionary_sha256', '')
     if not re.fullmatch('[0-9a-f]{64}', digest):
@@ -153,6 +155,8 @@ def build_raw(record, url):
     snapshot={'database':'MHAS','status':'READY','mhas_selection':scope,
               'source_groups':[{'source_identities':g['source_identities'],'raw_variables':g['raw_variables']}
                                for g in record['source_groups']]}
+    if auxiliary_plan is not None:
+        snapshot['mhas_primary_auxiliary'] = auxiliary_plan
     return dict(kind='mhas_raw_column_selection_v1',database='mhas',url=url,
                 dictionary_sha256=digest,selected=rows,aliases=[r['alias'] for r in rows],
                 input_text='\n'.join(f"{r['variable']} ({r['file']})={r['alias']}" for r in rows),

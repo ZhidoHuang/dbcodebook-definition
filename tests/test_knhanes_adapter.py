@@ -82,6 +82,56 @@ class Contract(unittest.TestCase):
   self.assertEqual(action['input_text'],'sex (Core data)=s')
   with self.assertRaises(ValueError):select.build_record_action({'status':'DRAFT'},'http://test/home/knhanes/')
 
+ def test_supported_integer_year_spellings(self):
+  for year in k.YEARS:
+   for value in [year,year+'.0',year+'.000',int(year),float(year)]:
+    self.assertEqual(k.normalize_year(value),year)
+ def test_year_normalizer_rejects_other_representations(self):
+  for value in ['',None,True,'2006','2006.0','2008.5','2008.000.0','02008','+2008','2.008e3','NaN','Inf','2008.0000000000000001']:
+   with self.subTest(value=value),self.assertRaises(ValueError):k.normalize_year(value)
+ def test_decimal_year_transport_and_frame_keep_bytes(self):
+  self.reg[0][2]='2007.0';self.reg[1][2]='2008.00'
+  self.rep[0][3]='2007.00';self.rep[1][3]='2007.0';self.write()
+  before={n:hashlib.sha256((self.r/n).read_bytes()).hexdigest() for n in self.members}
+  self.check();self.assertEqual(k.validate_person_frame(self.r/'raw_data.csv')['rows'],2)
+  self.assertEqual(before,{n:hashlib.sha256((self.r/n).read_bytes()).hexdigest() for n in self.members})
+ def test_equivalent_year_duplicate_rejected(self):
+  self.reg.append(['2007_001','001','2007.0','3']);self.write()
+  with self.assertRaisesRegex(ValueError,'duplicate id-year'):self.check()
+  with self.assertRaisesRegex(ValueError,'duplicate respondent-year'):k.validate_person_frame(self.r/'raw_data.csv')
+ def test_decimal_year_cannot_change_ID(self):
+  self.reg[0][:3]=['2007.0_001','001','2007.0'];self.write()
+  with self.assertRaisesRegex(ValueError,'ID is not'):self.check()
+ def test_decimal_gap_and_fraction_year_rejected(self):
+  for value in ['2006.0','2008.5']:
+   self.reg[0][2]=value;self.write()
+   with self.assertRaisesRegex(ValueError,'unsupported year'):self.check()
+   with self.assertRaisesRegex(ValueError,'unsupported year'):k.validate_person_frame(self.r/'raw_data.csv')
+ def test_output_identity_year_representation(self):
+  self.reg[0][2]='2007.0';self.write();header=['ID','id','year','s']
+  for year in [2007,2007.0,'2007','2007.00']:
+   results=[];output.check_identity_values(self.r/'raw_data.csv',header,[header,['2007_001','001',year,1]],header,results,'knhanes')
+   self.assertFalse(any(x.get('ok') is False for x in results),results)
+  for year in ['2006.0','2008.5']:
+   results=[];output.check_identity_values(self.r/'raw_data.csv',header,[header,['2007_001','001',year,1]],header,results,'knhanes')
+   self.assertTrue(any(x.get('ok') is False for x in results),results)
+ def test_output_long_years_are_canonical_and_bounded(self):
+  header=['ID','id','year'];results=[]
+  self.assertFalse(output.check_long_table([header,['2007_001','001','2007'],['2007_001','001','2007.0']],header,results,'knhanes'))
+  for year in ['2006.0','2008.5','2008.000.0']:
+   results=[];self.assertFalse(output.check_long_table([header,['2007_001','001',year]],header,results,'knhanes'))
+ def test_output_mixed_sample_year_representation(self):
+  member='raw_data_Indoor_air_quality_special_release.csv'
+  self.csv('raw_data.csv',k.IDENTIFIERS+('s',),[['2021_A001','A001','2021.0','1']])
+  self.csv(member,k.IDENTIFIERS+('s',),[['2021_A001','A001','2021.00','2']])
+  header=['sample_source','ID','id','year']
+  rows=[header,['Core data','2021_A001','A001',2021],['Indoor air quality special release','2021_A001','A001','2021.000']]
+  results=[];output.check_identity_values(self.r/'raw_data.csv',list(k.IDENTIFIERS),rows,header,results,'knhanes',raw_paths=[self.r/'raw_data.csv',self.r/member])
+  self.assertFalse(any(x.get('ok') is False for x in results),results)
+  rows[2][0]='Unknown sample';results=[]
+  output.check_identity_values(self.r/'raw_data.csv',list(k.IDENTIFIERS),rows,header,results,'knhanes',raw_paths=[self.r/'raw_data.csv',self.r/member])
+  self.assertTrue(any(x.get('ok') is False for x in results),results)
+
 class StandalonePersonal(unittest.TestCase):
  csv=Contract.csv
  def setUp(self):

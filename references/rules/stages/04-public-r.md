@@ -89,7 +89,7 @@ data[data == ""] <- NA
 | 情况 | 读取要求 |
 | --- | --- |
 | `id`、`householdid`、`communityid` 的实际值含前导 0 | 可仅为这些列追加 `colClasses = c(... = "character")`；读取前用一句注释说明目的 |
-| Full HRS | 主表及[HRS接口](../../databases/hrs/workflow.md)已支持的 ADAMS 条件明细和 Internet 问卷重复表的 `HHID`、`PN` 按字符读取，保留前导 0。ADAMS 官方 Character 型 ICD 字段 `HCODE` 和医疗史 `M251A–H/J/K` 可按字符读取；必须由本次来源记录、完整文件身份、包内字典和所在 CSV 表头共同核实，不包含 TYPE/SUBCODE 或其他业务列 |
+| Full HRS | 主表、[HRS接口](../../databases/hrs/workflow.md)支持的独立跨期个人来源、ADAMS 条件明细和 Internet 问卷重复表的 `HHID`、`PN` 按字符读取，保留前导0。独立人员连接历史的 `HHID/LOPN/STORY` 按字符读取；`Other_Person_ID/Wave_id` 可保留字符。独立来源分别直接读取原文件；独立Tracker的 `OVHHID/OVPN` 按字符读取。ADAMS 官方 Character 型 ICD 字段 `HCODE` 和医疗史 `M251A–H/J/K` 可按字符读取；必须由本次来源记录、完整文件身份、包内字典和所在 CSV 表头共同核实，不包含 TYPE/SUBCODE 或其他业务列 |
 | SHARE 普通 Wave 个人唯一文件 | 允许 `ID`、`Wave_id`、`mergeid`、`hhid`、`country`、`intid`、`intidwX`、`Record_id` 及经字典来源文件核实的 `intid (File)` 自动身份列按字符读取；这项许可不套到其他数据库 |
 | KLoSA | `ID`、`Harmonized_id`、`Wave_id` 按字符读取；实际导出含默认 `pid` 时同样按字符保留 |
 | CHNS | 主表 `ID`、`IDind` 和静态表 `IDind` 必须按字符读取。主表还允许字典核实的 `WAVE`、`hhid`、`COMMID`、`Household_ID`、`Community_ID` 及带来源文件后缀的这些自动身份列；静态表当前只支持 `IDind`。不把业务列纳入许可；新增身份结构先核实并适配 |

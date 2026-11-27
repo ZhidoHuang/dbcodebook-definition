@@ -152,3 +152,19 @@ for change in ('missing_member','period','question','population','module','undec
     except ValueError:pass
     else:raise AssertionError('Invalid combined options accepted: '+change)
 print('COMBINED_QUESTION_OPTIONS_PASS: exact union/order; missing member, period, question, population, module, incomplete union, recoding and reversed source order rejected')
+
+# Published codebooks may supply an explicitly named, ordered code legend.
+codebook_questionnaire = ('### Wave 1–2\n\n'
+    '发布代码本选项编码（Wave 1）：1=Yes；2=No。'
+    '发布代码本选项编码（Wave 2）：01=Yes；02=No。\n\n'
+    '#### Q1\n\n感到孤独吗？\n\n- Yes\n- No\n')
+codebook_record = {'schema_version': 6, 'questionnaire_evidence': [
+    {'question_id': 'Q1', 'question_text': '感到孤独吗？', 'periods': ['Wave ' + str(w)],
+     'response_type': 'closed_options',
+     'options': [{'value': codes[0], 'label': 'Yes'}, {'value': codes[1], 'label': 'No'}],
+     'skip_logic': [], 'rendered_in_copy': True, 'copy_locator': '文案.md > Wave 1–2 > Q1'}
+    for w, codes in [(1, ['1', '2']), (2, ['01', '02'])]]}
+check(codebook_questionnaire, codebook_record, True)
+check(codebook_questionnaire.replace('01=Yes', '09=Yes'), codebook_record, False)
+check(codebook_questionnaire.replace('02=No', '02=Wrong label'), codebook_record, False)
+print('CODEBOOK_LEGEND_PASS: copy/rendered checks retain exact period, code, label and order')

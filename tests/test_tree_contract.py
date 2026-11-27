@@ -52,7 +52,8 @@ assert trees[1]['role_html'].count('data-tree-role="component"') == 11
 assert sum(t['role_html'].count('data-tree-role="result"') for t in trees[:2]) == 13
 assert trees[2]['role_html'].count('data-tree-role="result"') == 14
 assert trees[2]['role_html'].count('data-tree-role="component"') == 5
-assert '听力分＋（远视力分＋近视力分）÷2' in trees[2]['text']
+assert '听力分 + (远视力分 + 近视力分) ÷ 2' in trees[2]['text']
+assert '延迟回忆 + 精神完整性' in trees[2]['text']
 assert trees[2]['text'].count('取平均，再标准化') == 2
 assert '总分不再标准化' in trees[2]['text']
 # Exercise the shared-item template itself through the same renderer, with only

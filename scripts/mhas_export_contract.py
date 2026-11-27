@@ -49,8 +49,12 @@ ANCILLARY_PERSON_SHAPES = {
 }
 
 
-def supported_combination(sources):
+def supported_combination(sources, source_record=None):
     sources = set(sources)
+    if (source_record or {}).get('mhas_primary_auxiliary') is not None:
+        from mhas_primary_auxiliary import validate_record
+        validate_record(source_record)
+        return sources == {CORE, ANTHROPOMETRICS}
     return (sources <= SCOPED_MODULES or sources <= {ANTHROPOMETRICS, HEAVY_METALS})
 
 
@@ -67,24 +71,27 @@ def identity_matches(row, shapes=None, exact_case=False):
     return False
 
 
-def raw_files(directory):
+def raw_files(directory, source_record=None):
     """Return separate, supported raw paths; reject flattened or mixed products."""
     paths = sorted(Path(directory).glob('raw_data*.csv'))
     sources = {p.name: p for p in paths}
     supported = {'raw_data_' + source + '.csv' for source in SOURCE_PERIODS}
     modules = {p.name[len('raw_data_'):-4] for p in paths}
-    if set(sources) - supported or not supported_combination(modules):
+    if set(sources) - supported or not supported_combination(modules, source_record):
         raise ValueError('MHAS accepts separate Core/NOK/Mex-Cog files or verified biomarker/metals files; do not flatten or mix these families')
+    if (source_record or {}).get('mhas_primary_auxiliary') is not None:
+        primary = source_record['mhas_primary_auxiliary']['primary_file']
+        paths.sort(key=lambda p: (p.name != primary, p.name))
     return paths
 
 
-def primary_raw(directory):
+def primary_raw(directory, source_record=None):
     """Representative path for compatibility; callers must process raw_files separately."""
-    paths = raw_files(directory)
+    paths = raw_files(directory, source_record)
     return paths[0] if paths else Path(directory) / RAW_NAME
 
 
-def validate_package(directory, members, expected):
+def validate_package(directory, members, expected, source_record=None):
     directory = Path(directory)
     with (directory / 'raw_codebook.csv').open(encoding='utf-8-sig', newline='') as f:
         reader = csv.DictReader(f)
@@ -109,12 +116,21 @@ def validate_package(directory, members, expected):
             raise ValueError('MHAS non-Core dictionary must use uniqPersonID')
         groups.setdefault(source, []).append(row['newname'])
     filenames = {'raw_data_' + source + '.csv': source for source in groups}
-    if len(members) != len(filenames) or set(members) != set(filenames) or not supported_combination(groups):
+    if len(members) != len(filenames) or set(members) != set(filenames) or not supported_combination(groups, source_record):
         raise ValueError('MHAS files must match selected products; questionnaire files cannot mix with biomarkers/metals and raw files must not be flattened')
-    if {p.name for p in raw_files(directory)} != set(filenames):
+    if {p.name for p in raw_files(directory, source_record)} != set(filenames):
         raise ValueError('MHAS directory contains missing or additional raw files')
     facts = {name: _validate_file(directory / name, source, groups[source])
              for name, source in filenames.items()}
+    if (source_record or {}).get('mhas_primary_auxiliary') is not None:
+        from mhas_primary_auxiliary import load_lookup
+        lookup = load_lookup(directory, source_record)
+        main = facts[lookup['plan']['primary_file']]
+        return {**main, 'files': facts, 'transport_rows': sum(f['rows'] for f in facts.values()),
+                'primary_file': lookup['plan']['primary_file'],
+                'auxiliary_file': lookup['plan']['auxiliary_file'],
+                'matched_rows': lookup['matched_rows'], 'unmatched_rows': lookup['unmatched_rows'],
+                'analysis_row_policy': 'all_primary_in_original_order'}
     if len(facts) == 1:
         return {**next(iter(facts.values())), 'files': facts}
     return {'rows': sum(f['rows'] for f in facts.values()),

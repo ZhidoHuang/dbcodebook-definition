@@ -304,7 +304,7 @@ def original_options(actual, design, period):
     Without a legend, preserve the historical exact comparison. A legend applies
     only when its entire ordered label list matches the question's options.
     """
-    legends = re.findall(r"原问卷选项编码（([^）]+)）：([^。\n]+)", design)
+    legends = re.findall(r"(?:原问卷|发布代码本)选项编码（([^）]+)）：([^。\n]+)", design)
     # A group can state its changed periods once and use a remainder clause.
     for scope, body in re.findall(r"((?:Wave\s*\d|\d{4})[^。\n；]*?)\s*的选项编码为\s*([^。\n]+)", design, re.I):
         clauses = re.split(r"[；;]\s*其余时期(?:的选项编码)?为\s*", body)

@@ -547,6 +547,238 @@ const page={context:()=>context,url:()=>address,goto:forbidden,reload:forbidden,
     assert late['ok'] and late['status'] == 'ARTICLE_PAGE_RETURNED'
     assert late['original_operation_state'] == 'failed' and late['late_navigation_observed']
 
+    # Run the generated observer against a response which completed after its
+    # original wait timed out. No navigation, upload, or resubmission is allowed.
+    rejection_action = copy.deepcopy(response_action)
+    rejection_action['payload']['edit_url'] = 'http://localhost/nodes/edit/377/'
+    observer.observed = {'state': 'completed', 'result': {'status': 'SUBMISSION_UNCERTAIN'}}
+    observe_sync(observer, rejection_action, late_failed, wait_ms=0)
+    rejection_js = scripts[-1]
+    rejection_fixture = root / 'late-save-rejection.cjs'
+    rejection_fixture.write_text(r"""
+const assert=require('node:assert/strict');
+const forbidden=()=>{throw Error('Observer must not navigate, upload, or submit');};
+const scope=SCOPE, receiptId=RECEIPT;
+const start=Date.parse('2026-11-24T09:00:00.000Z');
+const timeoutResult={ok:false,status:'SUBMISSION_UNCERTAIN',save_response:null,
+  sync_run_id:scope.sync_run_id,sync_attempt:scope.sync_attempt,
+  sync_started_at:scope.sync_started_at,preload_sha256:scope.preload_sha256};
+let receipt, requests, responseReads;
+const context={[Symbol.for('dbCodeBook.syncReceipts')]:new Map()};
+const page={context:()=>context,requests:async()=>requests,url:forbidden,goto:forbidden,
+  reload:forbidden,locator:forbidden,waitForURL:forbidden,upload:forbidden};
+const observe=OBSERVER;
+function reset(){
+  responseReads=0;
+  receipt={tab_id:'fixture-target',scope:{...scope},state:'completed',
+    started_at:'2026-11-24T09:00:00.000Z',finished_at:'2026-11-24T09:00:30.000Z',
+    submission_requested:true,result:{...timeoutResult},verified:{edit_url_verified:true,
+      title_verified:true,body_verified:true,attachment_order_verified:true}};
+  context[Symbol.for('dbCodeBook.syncReceipts')].set(receiptId,receipt);
+}
+function request(options={}){
+  const req={url:()=>options.url??'http://localhost/nodes/api/posts/377/update/',
+    method:()=>options.method??'PUT',timing:()=>({startTime:options.start??start+1000,
+      responseStart:64000,responseEnd:options.end??64500}),
+    response:async()=>{responseReads++;return response;}};
+  const response={request:()=>options.wrongRequest?{}:req,
+    url:()=>req.url(),status:()=>options.status??500,
+    text:async()=>'{"status":"error","message":"database is locked"}',
+    json:async()=>({status:'error',message:'database is locked'})};
+  return req;
+}
+(async()=>{
+  reset();requests=[request()];
+  const result=await observe(page);
+  assert.equal(result.result.status,'SYNC_SAVE_REJECTED');
+  assert.equal(result.result.next_action,'retry_same_workflow');
+  assert.equal(receipt.result.save_response.http_status,500);
+  assert.deepEqual(receipt.result.original_timeout_result,timeoutResult);
+  const savedResult=receipt.result, reads=responseReads;
+  await observe(page);
+  assert.equal(receipt.result,savedResult,'Repeated observation preserves rejection');
+  assert.equal(responseReads,reads,'Repeated observation does not collect again');
+  for(const options of [
+    {start:start-1},{start:start+31000},{url:'https://foreign.example/nodes/api/posts/377/update/'},
+    {url:'http://localhost/nodes/api/posts/123/update/'},{method:'POST'},
+    {end:-1},{status:200},{wrongRequest:true}
+  ]){
+    reset();requests=[request(options)];await observe(page);
+    assert.equal(receipt.result.status,'SUBMISSION_UNCERTAIN',JSON.stringify(options));
+  }
+  reset();requests=[request(),request()];await observe(page);
+  assert.equal(receipt.result.status,'SUBMISSION_UNCERTAIN','Ambiguous requests stay pending');
+  for(const field of ['edit_url_verified','title_verified','body_verified','attachment_order_verified']){
+    reset();receipt.verified[field]=false;requests=[request()];await observe(page);
+    assert.equal(receipt.result.status,'SUBMISSION_UNCERTAIN',field);
+  }
+  reset();receipt.submission_requested=false;requests=[request()];await observe(page);
+  assert.equal(receipt.result.status,'SUBMISSION_UNCERTAIN');
+  reset();receipt.scope.sync_attempt='another-attempt';requests=[request()];
+  await assert.rejects(()=>observe(page),/receipt identity does not match/);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+""".replace('OBSERVER', rejection_js)
+       .replace('RECEIPT', json.dumps(late_failed['observation']['receipt_id']))
+       .replace('SCOPE', json.dumps(late_failed['observation']['scope'])), encoding='utf-8')
+    subprocess.run(['node', str(rejection_fixture)], check=True)
+
+
+def exercise_late_success_response(root):
+    """A late 2xx is evidence only; normal page/file checks still decide success."""
+    payload = {'sync_run_id':'late-success-fixture','sync_attempt':1,
+        'sync_started_at':'2026-11-24T09:00:00.000Z','preload_sha256':'c'*64,
+        'edit_url':'http://localhost/nodes/edit/605/',
+        'post_url':'http://localhost/nodes/post/245/','create':False,
+        'desired_title':'Late fixture',
+        'attachments':[{'name':'analysis_db.xlsx'},{'name':'analysis_codebook.xlsx'}]}
+    scope = {**{k:payload[k] for k in ('sync_run_id','sync_attempt','sync_started_at','preload_sha256')},'step':'submit'}
+    failed = {**{k:payload[k] for k in ('sync_run_id','sync_attempt','sync_started_at')},
+        'status':'SUBMISSION_UNCERTAIN','browser_elapsed_ms':30000,
+        'observation':{'receipt_id':'d'*32,'tab_id':'fixture-target','step':'submit','scope':scope}}
+    generated = []
+    class Capture:
+        tab_id='fixture-target'
+        def code(self, code):
+            generated.append(code)
+            return {'state':'running','submission_requested':True}
+    action={'payload':payload}
+    assert observe_sync(Capture(),action,failed,wait_ms=0)['status']=='SYNC_ACTION_PENDING'
+    script=root/'late-success-response.cjs'
+    script.write_text(r"""
+const assert=require('node:assert/strict');
+const scope=SCOPE, receiptId=RECEIPT;
+const base=Date.parse('2026-11-24T09:00:00.000Z');
+Date.now=()=>base+31000;
+const observe=OBSERVER;
+const forbidden=()=>{throw Error('Observer must not write, navigate, upload, or resubmit');};
+const results=[];
+async function run(name,options={},capture=true,success=false){
+ const timeoutResult={ok:false,status:'SUBMISSION_UNCERTAIN',save_response:null,
+   sync_run_id:scope.sync_run_id,sync_attempt:scope.sync_attempt,
+   sync_started_at:scope.sync_started_at,preload_sha256:scope.preload_sha256};
+ const receipt={tab_id:'fixture-target',scope:{...scope},state:'completed',
+   started_at:options.startedAt??'2026-11-24T09:00:00.000Z',
+   finished_at:options.finishedAt??'2026-11-24T09:00:30.000Z',
+   submission_requested:options.submitted??true,result:{...timeoutResult},
+   verified:{edit_url_verified:true,title_verified:true,body_verified:true,attachment_order_verified:true}};
+ if(options.verifiedFalse)receipt.verified[options.verifiedFalse]=false;
+ if(options.resultStatus)receipt.result.status=options.resultStatus;
+ if(options.scopeMismatch)receipt.scope.sync_attempt=999;
+ if(options.wrongTab)receipt.tab_id='another-tab';
+ let responseReads=0;
+ const req={url:()=>options.requestUrl??'http://localhost/nodes/api/posts/605/update/',
+   method:()=>options.method??'PUT',timing:()=>({startTime:options.start??base+1000,
+     responseStart:29846.763,responseEnd:options.responseEnd??30319.17}),
+   response:async()=>{responseReads++;return options.noResponse?null:response;}};
+ const response={request:()=>options.wrongRequest?{}:req,url:()=>req.url(),
+   status:()=>options.httpStatus??200,json:async()=>{
+     if(options.bodyUnreadable)throw Error('Response body is not available after navigation');
+     return options.body??{status:'success'};}};
+ const context={[Symbol.for('dbCodeBook.syncReceipts')]:new Map([[receiptId,receipt]])};
+ const address=options.pageUrl??'http://localhost/nodes/post/245/';
+ const docs=options.documents??['analysis_db.xlsx','analysis_codebook.xlsx'];
+ const post={id:options.postId??605,title:options.title??'Late fixture',documents:docs.map(name=>({name}))};
+ const page={context:()=>context,requests:async()=>options.ambiguous?[req,req]:[req],
+   url:()=>address,goto:forbidden,reload:forbidden,upload:forbidden,waitForURL:forbidden,
+   locator:selector=>{assert.equal(selector,'#post-data');return {
+     waitFor:forbidden,count:async()=>options.missingPost?0:1,
+     evaluate:async read=>read({textContent:JSON.stringify(post)})};}};
+ if(options.scopeMismatch||options.wrongTab){
+   await assert.rejects(()=>observe(page),/receipt identity does not match/);
+   results.push({name,thrown:true});return;
+ }
+ const observed=await observe(page),save=receipt.result.save_response;
+ assert.equal(Boolean(save),capture,name+': capture');
+ assert.equal(receipt.state,'completed',name+': original state is preserved');
+ if(capture){
+   assert.equal(save.http_status,options.httpStatus??200,name);
+   assert.equal(save.request_timing.responseEnd,30319.17,name);
+   assert.equal(save.method,'PUT',name);
+   assert.equal(save.url,'http://localhost/nodes/api/posts/605/update/',name);
+   assert.equal(receipt.result.late_save_response_observed,true,name);
+   if((options.httpStatus??200)<300){
+     assert.equal(receipt.result.status,'SUBMISSION_UNCERTAIN',name+': 2xx alone never completes');
+     assert.equal(receipt.result.ok,false,name);
+   }else{
+     assert.equal(receipt.result.status,'SYNC_SAVE_REJECTED',name);
+     assert.deepEqual(receipt.result.original_timeout_result,timeoutResult,name);
+   }
+ }
+ if(options.bodyUnreadable)assert.match(save.body_error,/not available/);
+ if(options.repeat){
+   const prior=receipt.result;await observe(page);
+   assert.equal(receipt.result,prior,'Repeated observation preserves the captured result');
+   assert.equal(responseReads,1,'Repeated observation must not recollect or resubmit');
+ }
+ results.push({name,observed,expect_success:success,expect_rejection:(options.httpStatus??200)>=400&&capture});
+}
+(async()=>{
+ await run('late-200-unreadable-complete-page',{bodyUnreadable:true,repeat:true},true,true);
+ await run('late-200-success-complete-page',{},true,true);
+ await run('late-204-unreadable-complete-page',{httpStatus:204,bodyUnreadable:true},true,true);
+ await run('http-200-business-error',{body:{status:'error',message:'not saved'}},true,false);
+ for(const [name,options] of [
+   ['2xx-without-post-data',{bodyUnreadable:true,missingPost:true}],
+   ['wrong-post-id',{postId:999}],['wrong-title',{title:'Another topic'}],
+   ['wrong-attachment-order',{documents:['analysis_codebook.xlsx','analysis_db.xlsx']}],
+   ['wrong-attachment-name',{documents:['analysis_db.xlsx','different.xlsx']}],
+   ['wrong-public-url',{pageUrl:'http://localhost/nodes/post/246/'}],
+   ['foreign-public-origin',{pageUrl:'https://foreign.example/nodes/post/245/'}],
+   ['still-editor',{pageUrl:'http://localhost/nodes/edit/605/'}]
+ ])await run(name,options,true,false);
+ for(const [name,options] of [
+   ['request-before-original-window',{start:base-1}],
+   ['request-after-original-window',{start:base+30001}],
+   ['invalid-window',{startedAt:'not-a-date'}],
+   ['reversed-window',{finishedAt:'2026-11-24T08:59:59.000Z'}],
+   ['wrong-request-origin',{requestUrl:'https://foreign.example/nodes/api/posts/605/update/'}],
+   ['wrong-request-post-id',{requestUrl:'http://localhost/nodes/api/posts/245/update/'}],
+   ['nonexact-update-url',{requestUrl:'http://localhost/nodes/api/posts/605/update/?other=1'}],
+   ['wrong-request-method',{method:'POST'}],['unfinished-request',{responseEnd:-1}],
+   ['wrong-response-request',{wrongRequest:true}],['no-response',{noResponse:true}],
+   ['ambiguous-original-requests',{ambiguous:true}],['not-submitted',{submitted:false}],
+   ['not-uncertain-result',{resultStatus:'OTHER'}],['http-199',{httpStatus:199}],
+   ['http-300',{httpStatus:300}],['http-399',{httpStatus:399}]
+ ])await run(name,options,false,false);
+ for(const key of ['edit_url_verified','title_verified','body_verified','attachment_order_verified'])
+   await run('missing-prior-'+key,{verifiedFalse:key},false,false);
+ await run('wrong-receipt-scope',{scopeMismatch:true},false,false);
+ await run('wrong-receipt-tab',{wrongTab:true},false,false);
+ await run('late-http-400-retains-rejection',{httpStatus:400,body:{status:'error',message:'bad request'}},true,false);
+ await run('late-http-500-retains-rejection',{httpStatus:500,body:{status:'error',message:'database is locked'}},true,false);
+ process.stdout.write(JSON.stringify(results));
+})().catch(error=>{console.error(error);process.exitCode=1;});
+""".replace('OBSERVER',generated[-1]).replace('RECEIPT',json.dumps(failed['observation']['receipt_id']))
+       .replace('SCOPE',json.dumps(scope)),encoding='utf-8')
+    node=subprocess.run(['node',str(script)],check=True,capture_output=True,encoding='utf-8')
+    results=json.loads(node.stdout)
+    class Observed:
+        tab_id='fixture-target'
+        def __init__(self,value):self.value=value
+        def code(self,code):return copy.deepcopy(self.value)
+    for case in results:
+        if case.get('thrown'):continue
+        with patch('playwright_session_action.validate_sync_files') as files:
+            result=observe_sync(Observed(case['observed']),action,failed,wait_ms=0)
+            if case['expect_success']:
+                assert result['ok'] and result['status']=='ARTICLE_PAGE_RETURNED',case['name']
+                assert result['late_navigation_observed'] and result['save_response']['http_status'] in (200,204)
+                files.assert_called_once_with(payload)
+            else:
+                assert not result['ok'],case['name']
+                expected='SYNC_SAVE_REJECTED' if case['expect_rejection'] else 'SYNC_NOT_SUBMITTED' if case['name']=='not-submitted' else 'SYNC_SAVE_CHECK_REQUIRED'
+                assert result['status']==expected,case['name']
+                files.assert_not_called()
+    complete=next(c['observed'] for c in results if c['name']=='late-200-unreadable-complete-page')
+    with patch('playwright_session_action.validate_sync_files',side_effect=ValueError('local file changed')):
+        try:
+            observe_sync(Observed(complete),action,failed,wait_ms=0)
+            raise AssertionError('A changed local file bypassed the existing file validation')
+        except ValueError as error:
+            assert str(error)=='local file changed'
+    (root/'late-success-cases.json').write_text(json.dumps(results,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+    print('LATE_SUCCESS_RESPONSE_CASES_PASS',len(results),'plus existing-file-validation rejection')
+
 
 def exercise_body_import(root):
     body = 'head' * 50 + '😀' + 'tail' * 45
@@ -815,6 +1047,36 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
 
     check_category_variant(False)
     check_category_variant(True)
+
+    # The public article number may differ from its verified internal editor ID.
+    mapped_action = copy.deepcopy(action)
+    mapped_action['payload'].update(post_url='http://localhost/nodes/post/150/',
+                                    edit_url='http://localhost/nodes/edit/353/')
+    mapped_snapshot = copy.deepcopy(snapshot)
+    mapped_snapshot.update(url=mapped_action['payload']['post_url'], id=353)
+    for section in mapped_snapshot['sections']:
+        section['url'] = section['url'].replace('/posts/123/', '/posts/353/')
+    mapped_session = SavedSession()
+    mapped_session.snapshot = mapped_snapshot
+    confirm_saved_sync(mapped_session, mapped_action, failed_result, original, out)
+    mapped_fixture = fixture_js.replace(saved_session.scripts[1], mapped_session.scripts[1])
+    mapped_fixture = mapped_fixture.replace('const saved = ' + json.dumps(snapshot, ensure_ascii=False) + ';',
+                                          'const saved = ' + json.dumps(mapped_snapshot, ensure_ascii=False) + ';')
+    mapped_fixture = mapped_fixture.split('(async()=>{', 1)[0] + r"""
+(async()=>{
+  assert.deepEqual(await confirm(fixture(false).bound),saved);
+  const path=saved.sections[0].url;
+  saved.sections[0].url=path.replace('/posts/353/','/posts/150/');
+  await assert.rejects(()=>confirm(fixture(false).bound),/Invalid section origin\/post\/path/);
+  saved.sections[0].url='https://foreign.example'+path;
+  await assert.rejects(()=>confirm(fixture(false).bound),/Invalid section origin\/post\/path/);
+  saved.sections[0].url=path;
+  saved.id=150;
+  await assert.rejects(()=>confirm(fixture(false).bound),/Saved article identity differs/);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    generated.write_text(mapped_fixture, encoding='utf-8')
+    subprocess.run(['node', str(generated)], check=True)
 
     # The definition page supplies the exact extracted body; the main page
     # retains only the hidden placeholder and the de-duplicated styles.
@@ -1584,6 +1846,7 @@ const page = {
                 assert 'bound tab' in str(exc)
             assert calls == [], 'Missing binding must stop before browser access'
         exercise_sync_observation(root, website, submission_failure)
+        exercise_late_success_response(root)
         exercise_saved_confirmation(root, website, submission_failure)
     if args.live_session:
         args.out.mkdir(parents=True, exist_ok=True)

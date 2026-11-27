@@ -11,6 +11,8 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from knhanes_export import normalize_year
+
 KEYS = ('ID', 'id', 'year')
 MEMBER = 'raw_data_Dietary_recall_second_day.csv'
 FILE = 'Dietary recall second day'
@@ -81,14 +83,14 @@ def expected_person_summaries(directory, source_record, transport_contract):
     plan, summaries = validate_plan(codebook, source_record)
     _, core = _rows(directory / 'raw_data.csv')
     _, repeated = _rows(directory / MEMBER)
-    core_keys = [tuple(row[k] for k in KEYS) for row in core]
+    core_keys = [tuple(normalize_year(row[k]) if k == 'year' else row[k] for k in KEYS) for row in core]
     if len(set(core_keys)) != len(core_keys):
         raise ValueError('Primary person-year keys are not unique')
     core_set = set(core_keys)
     grouped = defaultdict(list)
     for row in repeated:
-        key = tuple(row[k] for k in KEYS)
-        if row['year'] not in plan['visit_periods']:
+        key = tuple(normalize_year(row[k]) if k == 'year' else row[k] for k in KEYS)
+        if key[-1] not in plan['visit_periods']:
             raise ValueError('Unexpected visit period; no silent year exclusion')
         if key not in core_set:
             raise ValueError('Day-two respondent has no primary person-year')
@@ -150,7 +152,8 @@ def validate_summary_cells(header, workbook_rows, expected, summaries):
     if not set(KEYS) | set(summaries) <= set(header):
         raise ValueError('Workbook omits identity or declared summary columns')
     indexes = {name: header.index(name) for name in (*KEYS, *summaries)}
-    keys = [tuple(str(row[indexes[k]]) for k in KEYS) for row in workbook_rows]
+    keys = [tuple(normalize_year(row[indexes[k]]) if k == 'year' else str(row[indexes[k]])
+                  for k in KEYS) for row in workbook_rows]
     if keys != list(expected):
         raise ValueError('Primary person-year rows/order changed or repeated food rows leaked')
     checked = 0

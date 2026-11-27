@@ -27,6 +27,11 @@ NS_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 NS_PACKAGE_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 READER_COPY_NAME = "文案.md"
 
+
+class _XlsxErrorText(str):
+    """Keep error provenance while preserving legacy string comparisons."""
+    xlsx_cell_type = "e"
+
 OUTPUT_OPTIONS = (
     "db", "language", "dataset_id", "complete", "expected_files", "raw_vars",
     "analysis_db", "analysis_columns", "analysis_codebook", "analysis_vars",
@@ -564,7 +569,9 @@ def _xlsx_row_values(row, shared_strings) -> list[object]:
                     value = shared_strings[int(value_node.text)]
                 else:
                     raw = value_node.text or ""
-                    if cell_type in {"str", "e"}:
+                    if cell_type == "e":
+                        value = _XlsxErrorText(raw)
+                    elif cell_type == "str":
                         value = raw
                     elif cell_type == "b":
                         value = raw == "1"
@@ -617,6 +624,13 @@ def check_long_table(rows, header, results, db="", source_record=None):
         # Numeric-equivalent period spellings do not create additional periods.
         period = key[-1] if household else re.sub(r"^Wave\s+", "", key[-1])
         period = period if household else re.sub(r"\.0+$", "", period)
+        if db.lower() == "knhanes":
+            from knhanes_export import normalize_year
+            try:
+                period = normalize_year(key[-1])
+            except ValueError as exc:
+                fail(results, label, {"row": number, "reason": str(exc)})
+                return False
         key = (*key[:-1], period)
         if db.lower() in {"nhanes", "nhanesiii"}:
             key = (re.sub(r"\.0+$", "", key[0]).lstrip("0") or "0", period)
@@ -980,8 +994,22 @@ def check_identity_values(
     source_record: dict | None = None,
 ) -> None:
     if db == 'mhas':
+        if (source_record or {}).get('mhas_primary_auxiliary') is not None:
+            from mhas_primary_auxiliary import validate_analysis
+            try:
+                fact = validate_analysis(raw_path.parent, analysis_rows, analysis_header, source_record)
+                ok(results, 'analysis identity values', fact)
+            except (OSError, ValueError) as exc:
+                fail(results, 'analysis identity values', str(exc))
+            return
         from mhas_export_contract import CORE, SCOPED_MODULES, validate_scoped_analysis
         members = raw_paths or [raw_path]
+        from mhas_export_contract import raw_files
+        try:
+            raw_files(raw_path.parent, source_record)
+        except ValueError as exc:
+            fail(results, 'analysis identity values', str(exc))
+            return
         if (source_record or {}).get('mhas_analysis_scope') is not None or any(p.stem.removeprefix('raw_data_') in SCOPED_MODULES - {CORE} for p in members):
             try:
                 fact = validate_scoped_analysis(members, analysis_rows, analysis_header, source_record)
@@ -1017,6 +1045,7 @@ def check_identity_values(
         "idauniq",
     ]
     if db == "knhanes":
+        from knhanes_export import normalize_year
         required = ["ID", "id", "year"]
         if any(name not in raw_header or name not in analysis_header for name in required):
             fail(results, "analysis identity values", "KNHANES requires ID,id,year in raw and analysis")
@@ -1025,6 +1054,12 @@ def check_identity_values(
                for row in analysis_rows[1:] for name in ["ID", "id"]):
             fail(results, "analysis identity values", "KNHANES ID and id must remain string cells")
             return
+        try:
+            for row in analysis_rows[1:]:
+                normalize_year(row[analysis_header.index("year")])
+        except (ValueError, IndexError) as exc:
+            fail(results, "analysis identity values", str(exc))
+            return
         if raw_paths and len(raw_paths) > 1 and (source_record or {}).get("knhanes_person_aggregation"):
             try:
                 from knhanes_export import validate_person_package
@@ -1032,7 +1067,8 @@ def check_identity_values(
                 contract = validate_person_package(raw_path.parent, source_record=source_record)
                 expected, _, _ = expected_person_summaries(raw_path.parent, source_record, contract)
                 indexes = [analysis_header.index(name) for name in KEYS]
-                actual = [tuple(str(row[i]) for i in indexes) for row in analysis_rows[1:]]
+                actual = [tuple(normalize_year(row[i]) if name == "year" else str(row[i])
+                                for name, i in zip(KEYS, indexes)) for row in analysis_rows[1:]]
                 if actual != list(expected):
                     raise ValueError("Primary person-year rows/order changed in repeated-source analysis")
                 ok(results, "analysis identity values", {"primary_rows":len(actual), "all_primary_rows_preserved":True})
@@ -1045,11 +1081,17 @@ def check_identity_values(
                 fail(results, "analysis identity values", "Mixed KNHANES samples require sample_source and both original files")
                 return
             expected = Counter()
-            for member in raw_paths:
-                with member.open(encoding="utf-8-sig", newline="") as handle:
-                    expected.update((PERSON_SAMPLES[member.name], r["ID"], r["id"], r["year"]) for r in csv.DictReader(handle))
-            indexes = [analysis_header.index(n) for n in ["sample_source", "ID", "id", "year"]]
-            actual = Counter(tuple(str(row[i]) for i in indexes) for row in analysis_rows[1:])
+            try:
+                for member in raw_paths:
+                    with member.open(encoding="utf-8-sig", newline="") as handle:
+                        expected.update((PERSON_SAMPLES[member.name], r["ID"], r["id"], normalize_year(r["year"])) for r in csv.DictReader(handle))
+                names = ["sample_source", "ID", "id", "year"]
+                indexes = [analysis_header.index(n) for n in names]
+                actual = Counter(tuple(normalize_year(row[i]) if name == "year" else str(row[i])
+                                       for name, i in zip(names, indexes)) for row in analysis_rows[1:])
+            except ValueError as exc:
+                fail(results, "analysis identity values", str(exc))
+                return
             excess = actual - expected
             if excess:
                 fail(results, "analysis identity values", {"unexpected_sample_identities": list(excess.items())[:10]})
@@ -1151,6 +1193,14 @@ def check_identity_values(
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 values[0] = str(int(value))
             values[0] = re.sub(r"\.0+$", "", values[0])
+        if db == "knhanes":
+            from knhanes_export import normalize_year
+            try:
+                values[identity_columns.index("year")] = normalize_year(values[identity_columns.index("year")])
+            except ValueError:
+                # Unsupported raw periods cannot match a valid analysis period;
+                # the KNHANES source-file contract also rejects them explicitly.
+                pass
         if db == "chns":
             from chns_export_contract import normalize_year
             try:
@@ -1197,6 +1247,22 @@ def check_identity_values(
                     # 2011 blank HHID; PN and period have already been cross-checked.
                     pair = (values["HHID"] or values["ID"].split("|")[1], values["PN"])
                     raw_identities[tuple(pair[["HHID", "PN"].index(name)] for name in identity_columns)] += 1
+
+    if db == "hrs":
+        from hrs_export_contract import CROSS_WAVE_FILES, cross_wave_member, validate_package
+        independent = [cross_wave_member(f) for f, kind in CROSS_WAVE_FILES.items()
+                       if kind == "uniqPersonID" and (raw_path.parent / cross_wave_member(f)).is_file()]
+        if independent:
+            try:
+                validate_package(raw_path.parent)
+                for name in independent:
+                    with (raw_path.parent / name).open(encoding="utf-8-sig", newline="") as handle:
+                        for values in csv.DictReader(handle):
+                            pair = person_identity(values, lowercase_periods)
+                            raw_identities[tuple(pair[["HHID", "PN"].index(name)] for name in identity_columns)] += 1
+            except (OSError, ValueError) as exc:
+                fail(results, "analysis identity values", str(exc))
+                return
 
     mapped_identities = set()
     mapping = (source_record or {}).get("analysis_period_mapping")
@@ -1732,21 +1798,23 @@ def check_public_code_outline(
             structural_issues.append(
                 "HRS public R must read raw_codebook.csv without extra options"
             )
-        hrs_classes = re.search(
-            r'read\.csv\(\s*["\']raw_data\.csv["\'][^)]*'
-            r'colClasses\s*=\s*c\(([^()]*)\)',
-            source_public,
-            flags=re.I | re.S,
-        )
-        hrs_identity_read = bool(hrs_classes) and all(
-            re.search(r'(?:^|,)\s*' + name + r'\s*=\s*["\']character["\']\s*(?:,|$)',
-                      hrs_classes.group(1), flags=re.I)
-            for name in ('HHID', 'PN')
-        )
-        if not hrs_identity_read:
-            structural_issues.append(
-                "HRS public R must preserve HHID and PN as character when reading raw_data.csv"
-            )
+        from hrs_export_contract import CROSS_WAVE_FILES, UNIQUE_IDENTITIES, cross_wave_member
+        source_reads = list(re.finditer(r'read\.csv\(\s*["\'](raw_data[^"\']*\.csv)["\']', source_public))
+        if not source_reads:
+            structural_issues.append("HRS public R must read its original source files")
+        for index, read in enumerate(source_reads):
+            member = read[1]
+            end = source_reads[index + 1].start() if index + 1 < len(source_reads) else len(source_public)
+            classes = re.search(r'colClasses\s*=\s*c\(([^()]*)\)', source_public[read.end():end], flags=re.S)
+            family = next((f for f in CROSS_WAVE_FILES if cross_wave_member(f) == member), None)
+            required = ('HHID', 'LOPN', 'STORY') if family and CROSS_WAVE_FILES[family] == 'uniqOtherID' else ('HHID', 'PN')
+            identity_read = bool(classes) and all(re.search(
+                r'(?:^|,)\s*' + name + r'\s*=\s*["\']character["\']\s*(?:,|$)',
+                classes.group(1), flags=re.I) for name in required)
+            if not identity_read:
+                message = ("HRS public R must preserve HHID and PN as character when reading raw_data.csv"
+                           if member == "raw_data.csv" else "HRS public R must preserve source keys as character: " + member)
+                structural_issues.append(message)
 
     if re.search(r"(?m)^raw_row_count\s*<-\s*nrow\(data\)\s*$", source_public):
         structural_issues.append("background raw_row_count leaked into public R")
@@ -2333,9 +2401,14 @@ def main() -> int:
         print(json.dumps({"ok": passed, "checks": results}, ensure_ascii=False))
         return 0 if passed else 1
     formal_dir = args.formal_dir
+    source_record = None
+    if args.process_dir is not None:
+        source_path = args.process_dir / "definition_search_record.json"
+        if source_path.is_file():
+            source_record = json.loads(source_path.read_text(encoding="utf-8-sig"))
     from mhas_export_contract import RAW_NAME as MHAS_RAW_NAME, raw_files as mhas_raw_files
     try:
-        raw_members = mhas_raw_files(formal_dir) if args.db == "mhas" else []
+        raw_members = mhas_raw_files(formal_dir, source_record) if args.db == "mhas" else []
     except ValueError as exc:
         fail(results, "MHAS source-file contracts", str(exc))
         print(json.dumps({"ok": False, "checks": results}, ensure_ascii=False, indent=2))
@@ -2351,11 +2424,6 @@ def main() -> int:
         return 1
     ok(results, "formal dir exists", str(formal_dir))
 
-    source_record = None
-    if args.process_dir is not None:
-        source_path = args.process_dir / "definition_search_record.json"
-        if source_path.is_file():
-            source_record = json.loads(source_path.read_text(encoding="utf-8-sig"))
     knhanes_person_contract = None
     if args.db == "knhanes" and (formal_dir / "raw_codebook.csv").is_file():
         try:
@@ -2383,6 +2451,13 @@ def main() -> int:
             fail(results, "KLoSA source-file contracts", str(exc))
             print(json.dumps({"ok": False, "checks": results}, ensure_ascii=False))
             return 1
+
+    if args.db == "hrs" and not (formal_dir / "raw_data.csv").is_file():
+        from hrs_export_contract import CROSS_WAVE_FILES, cross_wave_member
+        available = [cross_wave_member(f) for f in CROSS_WAVE_FILES
+                     if (formal_dir / cross_wave_member(f)).is_file()]
+        if available:
+            primary_raw_name = available[0]
 
     expected_files = split_csv(args.expected_files)
     if args.db == "charls":
@@ -2498,7 +2573,7 @@ def main() -> int:
         if args.db == "mhas":
             try:
                 from mhas_export_contract import validate_package
-                contract = validate_package(formal_dir, [p.name for p in formal_dir.glob("raw_data*.csv")], raw_vars)
+                contract = validate_package(formal_dir, [p.name for p in formal_dir.glob("raw_data*.csv")], raw_vars, source_record)
                 mhas_header_matches = True
                 header = list(dict.fromkeys(name for path in raw_members for name in read_csv_header(path)))
                 ok(results, "MHAS person-period file contracts", contract)
@@ -2537,45 +2612,22 @@ def main() -> int:
             if args.db == "charls"
             else [expected_header]
         )
-        hrs_defaults = set()
+        hrs_header_matches = False
         if args.db == "hrs":
-            from hrs_export_contract import validate_defaults, accepts_legacy_package
-            try:
-                hrs_defaults = validate_defaults(raw_codebook, header, legacy_package=accepts_legacy_package(args.process_dir, formal_dir))
-            except ValueError as exc:
-                fail(results, "HRS automatic Tracker columns", str(exc))
-        hrs_repeat_header_matches = False
-        if args.db == "hrs":
+            from hrs_export_contract import validate_package, accepts_legacy_package
             members = [p.name for p in formal_dir.glob("raw_data*.csv")]
-            if any(member != "raw_data.csv" for member in members):
-                try:
-                    from hrs_export_contract import HRS_REPEAT_FILES
-                    from recover_dbcodebook_export import validate_data_members
-                    supported = {"raw_data.csv"} | {
-                        "raw_data_repeat_" + family + ".csv" for family in HRS_REPEAT_FILES}
-                    if set(members) - supported or "raw_data.csv" not in members:
-                        raise ValueError("Unsupported HRS repeated source files")
-                    if header[:4] != ["ID", "HHID", "PN", "Wave_id"]:
-                        raise ValueError("HRS main file must retain its four default identity columns")
-                    import contextlib, io
-                    diagnostic = io.StringIO()
-                    try:
-                        with contextlib.redirect_stdout(diagnostic):
-                            contract = validate_data_members(formal_dir, members, raw_vars)
-                    except SystemExit as exc:
-                        raise ValueError("HRS package verification failed: " + diagnostic.getvalue().strip()) from exc
-                    if args.complete and set(members) - set(expected_files):
-                        raise ValueError("Complete HRS artifact scope omits repeated source files")
-                    hrs_repeat_header_matches = True
-                    ok(results, "HRS repeated person-source file contracts", contract)
-                except (OSError, ValueError) as exc:
-                    fail(results, "HRS repeated person-source file contracts", str(exc))
-        hrs_header_matches = (
-            args.db == "hrs"
-            and header[:4] == ["ID", "HHID", "PN", "Wave_id"]
-            and len(header[4:]) == len(raw_vars) + len(hrs_defaults)
-            and set(header[4:]) == set(raw_vars) | hrs_defaults
-        ) or hrs_repeat_header_matches
+            check_name = ("HRS repeated person-source file contracts" if
+                          any(name.startswith("raw_data_repeat_") for name in members)
+                          else "HRS source-file contracts")
+            try:
+                contract = validate_package(formal_dir, members, raw_vars,
+                    legacy_package=accepts_legacy_package(args.process_dir, formal_dir))
+                if args.complete and set(members) - set(expected_files):
+                    raise ValueError("Complete HRS artifact scope omits source files")
+                hrs_header_matches = True
+                ok(results, check_name, contract)
+            except (OSError, ValueError) as exc:
+                fail(results, check_name, str(exc))
         share_header_matches = False
         if args.db == "share":
             try:
@@ -2604,7 +2656,7 @@ def main() -> int:
                 ok(results, "ELSA default Wave_id", elsa_contract)
             except ValueError as exc:
                 fail(results, "ELSA default Wave_id", str(exc))
-        if (args.db not in {"share", "chns", "elsa", "mhas", "nhanes", "nhanesiii", "nhis"} and not charls_multifile and (header in layered_headers or hrs_header_matches or klosa_header_matches)) or charls_multifile_matches or share_header_matches or knhanes_header_matches or chns_header_matches or elsa_header_matches or mhas_header_matches or nhanes_header_matches or nhanesiii_header_matches or nhis_header_matches:
+        if (args.db not in {"share", "chns", "elsa", "mhas", "nhanes", "nhanesiii", "nhis"} and not charls_multifile and ((args.db != "hrs" and header in layered_headers) or hrs_header_matches or klosa_header_matches)) or charls_multifile_matches or share_header_matches or knhanes_header_matches or chns_header_matches or elsa_header_matches or mhas_header_matches or nhanes_header_matches or nhanesiii_header_matches or nhis_header_matches:
             ok(results, "raw_data header", header)
         elif args.db == "charls" and header == ["ID", "year", *raw_vars]:
             identifier_check = check_charls_household_identifier(raw_data)

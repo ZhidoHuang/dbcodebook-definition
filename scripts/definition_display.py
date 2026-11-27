@@ -43,12 +43,14 @@ def result_specs(record):
             raise ValueError("definition_plan repeats " + name)
         missing = [key for key in ("prefix", "value_type") if key not in item]
         kind = item.get("value_type")
-        if kind is not None and kind not in ("numeric", "categorical"):
-            raise ValueError(name + ": value_type must be numeric or categorical")
+        if kind is not None and kind not in ("numeric", "categorical", "character"):
+            raise ValueError(name + ": value_type must be numeric, categorical or character")
         if kind == "numeric" and "unit" not in item:
             missing.append("unit")
         if kind == "categorical" and "allowed_values" not in item:
             missing.append("allowed_values")
+        if kind == "character" and "allowed_values" in item:
+            raise ValueError(name + ": raw character records do not use categorical allowed_values")
         if version == 1 and missing:
             raise ValueError(name + ": missing result facts: " + ", ".join(missing))
         if missing:
@@ -118,6 +120,9 @@ def compare_result_values(rows, record, *, csv_input=False):
                 valid = isinstance(actual, (int, float)) and not isinstance(actual, bool) and math.isfinite(actual)
             elif kind == "categorical":
                 valid = isinstance(actual, str)
+            elif kind == "character":
+                # Opaque source text: never numeric-parse or accept Excel error cells.
+                valid = isinstance(actual, str) and getattr(actual, "xlsx_cell_type", None) != "e"
             if allowed is not None:
                 valid = valid and actual in allowed
             if not valid:

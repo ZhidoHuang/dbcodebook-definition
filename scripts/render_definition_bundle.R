@@ -70,6 +70,25 @@ validate_mhas_analysis_scope <- function(frames, mhas_analysis_scope = NULL, ana
 
 }
 
+validate_mhas_primary_auxiliary_render <- function(frames, plan=NULL, source_record_path=Sys.getenv("DBCODEBOOK_DEFINITION_SOURCE_RECORD"), source_dir=".") {
+  declared <- if (nzchar(source_record_path)) jsonlite::fromJSON(source_record_path,simplifyVector=FALSE)$mhas_primary_auxiliary else NULL
+  paired_files <- c("raw_data_MHAS_ANCILLARY_ANTHROPOMETRICS_BIOMARKERS.csv","raw_data_MHAS_SURVEY_CORE_RESPONDENT.csv")
+  if (all(paired_files %in% list.files(source_dir)) && is.null(plan) && is.null(declared))
+    stop("Mixed MHAS main/auxiliary files require an explicit contract; output scope is not reduced automatically.")
+  if (!is.null(plan) || !is.null(declared)) {
+    if (is.null(plan)) stop("MHAS renderer requires its explicit bound primary/auxiliary contract.")
+    auxiliary_root <- Sys.getenv("DBCODEBOOK_DEFINITION_SKILL_ROOT")
+    if (!nzchar(auxiliary_root)) {
+      auxiliary_home <- Sys.getenv("CODEX_HOME")
+      if (!nzchar(auxiliary_home)) auxiliary_home <- file.path(path.expand("~"),".codex")
+      auxiliary_root <- file.path(auxiliary_home,"skills","dbcodebook-definition")
+    }
+    source(file.path(auxiliary_root,"scripts","mhas_primary_auxiliary.R"),local=TRUE)
+    validate_mhas_primary_auxiliary_frames(frames,plan,source_record_path,source_dir)
+  }
+  invisible(TRUE)
+}
+
 validate_nhis_render_inputs <- function(frames, cycle_order, dataset_id) {
   supported <- switch(dataset_id,
     nhis_pre1997=c(paste0(1963:1967,"FY"),"1968FY","1968CY",as.character(1969:1996)),
@@ -835,6 +854,7 @@ render_definition_bundle <- function(
     analysis_unit = "person_period",
     identity_keys = NULL,
     mhas_analysis_scope = NULL,
+    mhas_primary_auxiliary = NULL,
     component_card_labels = NULL) {
   display_policy <- validate_definition_display_policy(display_policy, analysis_vars)
   database <- toupper(database)
@@ -885,6 +905,7 @@ render_definition_bundle <- function(
     if (missing(cycle_order)) stop("MHAS requires explicit evidence-based cycle_order.")
     validate_mhas_render_inputs(list(data, db_data, analysis_data), cycle_order)
     validate_mhas_analysis_scope(list(db_data, analysis_data), mhas_analysis_scope, analysis_vars)
+    validate_mhas_primary_auxiliary_render(list(data,db_data,analysis_data),mhas_primary_auxiliary)
     # Project periods only in rendering copies. Retain all original identifiers.
     data$year <- data$Wave_id
     db_data$year <- db_data$Wave_id

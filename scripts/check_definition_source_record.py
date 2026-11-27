@@ -1129,6 +1129,9 @@ def analysis_identity_contract(record: dict | None, database: str) -> dict:
     """Only a source-record declaration can opt into CHARLS household rows."""
     record = record or {}
     validate_charls_period_mapping(record, database)
+    if database.upper() == "MHAS" and record.get("mhas_primary_auxiliary") is not None:
+        from mhas_primary_auxiliary import validate_record as validate_mhas_primary_auxiliary
+        validate_mhas_primary_auxiliary(record)
     unit = record.get("analysis_unit", "person_period")
     keys = record.get("identity_keys")
     if unit == "person_period":
@@ -1160,13 +1163,13 @@ def validate_render_identity_contract(source: str, record: dict, database: str) 
     code = re.sub(r"(?m)^\s*#.*$", "", source)
     code = re.sub(r"\brender_definition_bundle\s*\(", "render_definition_bundle(", code)
     if "render_definition_bundle(" not in code:
-        if contract["analysis_unit"] == "household_period":
-            raise ValueError("household_period requires an explicit render_definition_bundle declaration")
+        if contract["analysis_unit"] == "household_period" or record.get("mhas_primary_auxiliary") is not None:
+            raise ValueError("Explicit source identity contract requires render_definition_bundle")
         return
     from definition_order import r_call_arguments
     declarations = {}
     for start, end in r_call_arguments(code, "render_definition_bundle"):
-        match = re.match(r"\s*(analysis_unit|identity_keys)\s*=\s*(.*?)\s*$", code[start:end], re.S)
+        match = re.match(r"\s*(analysis_unit|identity_keys|mhas_primary_auxiliary)\s*=\s*(.*?)\s*$", code[start:end], re.S)
         if match:
             if match[1] in declarations:
                 raise ValueError("Duplicate renderer identity argument: " + match[1])
@@ -1184,6 +1187,14 @@ def validate_render_identity_contract(source: str, record: dict, database: str) 
             raise ValueError("MHAS renderer identity_keys must match the module partition declaration")
     elif keys != "NULL":
         raise ValueError("Default person_period renderer identity_keys must be NULL")
+    auxiliary_plan = record.get("mhas_primary_auxiliary")
+    declared = declarations.get("mhas_primary_auxiliary", "NULL")
+    if auxiliary_plan is not None:
+        from mhas_primary_auxiliary import parse_r_literal
+        if declared == "NULL" or parse_r_literal(declared) != auxiliary_plan:
+            raise ValueError("Renderer must declare the source-bound MHAS primary/auxiliary literal")
+    elif declared != "NULL":
+        raise ValueError("Renderer auxiliary declaration requires an explicit source-record contract")
 
 
 def validate_record(
@@ -1408,13 +1419,13 @@ def validate_record(
         )
     alias_family_count = validate_alias_families(record, recorded_raw)
     raw_vars = selection if pre_download else read_raw_vars(raw_codebook_path)
-    from hrs_export_contract import record_defaults, validate_defaults, accepts_legacy_package
+    from hrs_export_contract import record_defaults, validate_package, accepts_legacy_package
     defaults = record_defaults(record)
     exported_identity_vars = defaults if pre_download else read_exported_identity_vars(raw_codebook_path, record)
     if not pre_download and str(record.get("database", "")).lower() == "hrs":
-        with (raw_codebook_path.parent / "raw_data.csv").open(encoding="utf-8-sig", newline="") as h:
-            header = next(csv.reader(h))
-        exported_identity_vars |= validate_defaults(raw_codebook_path, header, legacy_package=accepts_legacy_package(record_path.parent, raw_codebook_path.parent))
+        contract = validate_package(raw_codebook_path.parent, expected_vars=raw_vars,
+            legacy_package=accepts_legacy_package(record_path.parent, raw_codebook_path.parent))
+        exported_identity_vars |= set(contract["tracker_defaults"])
         if not defaults.issubset(exported_identity_vars):
             fail("Recorded Tracker default columns are absent from the export")
     if not set(raw_vars).issubset(recorded_raw) or not set(recorded_raw).issubset(

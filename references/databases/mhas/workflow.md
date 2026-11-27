@@ -21,7 +21,7 @@
 - 历史按ID及时期选择的动作仅解释其原有记录；当前网站任务不沿用旧选择动作。
 - 旧包沿用其原有身份和证据，不将新版身份反写进旧凭据。
 
-当前实际列选择、下载及生成接口仅覆盖 [profile](profile.md) 所列个人文件与时期；其他文件层级及跨模块桥接仍需单独适配。
+当前实际列选择、下载及生成接口仅覆盖 [profile](profile.md) 所列个人文件与时期；仅显式`mhas_primary_auxiliary`支持所列固定主/辅助同年结构，其余跨模块桥接仍需单独适配。
 
 
 ### Core/NOK/Mex-Cog 分区接口
@@ -31,3 +31,10 @@
 Mex-Cog Cognitive Assessment 与 Informant Interview 保留独立文件和结果归属。2016 小写身份组件与 2021 大写组件按 [profile](profile.md) 逐期核对，不将知情人当作结果测量对象。文件存在两个时期不证明 COVID 在两个时期都提问；问卷、可用列和业务时期分别取证。
 
 启用 `mhas_analysis_scope` 时，来源记录和独立 R 调用均显式声明 `identity_keys = c("source_module", "ID", "Wave_id")`（JSON 使用同序数组）；`analysis_unit` 保持 `person_period`，含义为来源模块内每人每期。归属结果的并集必须与 `approved_analysis_vars` 一致。
+
+
+### 显式同年Core人口学辅助
+
+`mhas_primary_auxiliary`使用固定kind `anthropometrics_core_same_year_v1`，声明两份原名文件、现成`ID/Wave_id`键、同年交集、主文件原始身份列及已定`auxiliary_bindings`（完整来源、别名、business_periods、age/sex用途）。政策固定为左接主表、未匹配NA、辅助重复键失败、主表全行原序和原身份保真。来源计划仍逐项绑定实际本地/网页证据，不因kind存在而推定任意列的语义。
+
+选择动作和下载快照完整绑定该契约；接收器分别核两文件及全部来源，不将辅助行作为分析样本。公开R原名读取两个CSV并保留所有默认身份为字符，按原方案整理人口学；同年索引可调用`mhas_core_auxiliary_index`，不跨期填补。`render_definition_bundle(...,mhas_primary_auxiliary=list(...))`必须显式填写与来源记录一致的字面契约，仍保持默认人物时期键；渲染前读取主原文件独立核对全部主行、顺序及默认身份，辅助文件另核唯一性与业务时期。最终输出检查独立执行同一合同，不以多模块并集放行。未显式声明时不改变原有输出范围。

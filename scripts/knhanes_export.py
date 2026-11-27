@@ -42,6 +42,15 @@ def _identity(value):
         raise ValueError('KNHANES id/year are automatic identifiers, not selectable sources')
     return m[1], m[2].strip()
 
+def normalize_year(value):
+    """Compare supported integer-year spellings without rewriting raw cells or IDs."""
+    text = str(value).strip()
+    match = re.fullmatch(r'([0-9]{4})(?:\.0+)?', text)
+    if not match or match[1] not in YEARS:
+        raise ValueError('KNHANES unsupported year: expected a supported integer survey year')
+    return match[1]
+
+
 def validate_bundle(out_dir: Path, data_members, expected_vars, expected_sources=None):
     out_dir=Path(out_dir)
     expected=list(expected_vars)
@@ -89,8 +98,8 @@ def validate_bundle(out_dir: Path, data_members, expected_vars, expected_sources
             raise ValueError(member+': identity prefix or alias coverage differs from dictionary')
         keys=set();rowkeys=set()
         for n,record in enumerate(records,1):
-            respondent=record['id'].strip();year=record['year'].strip()
-            if not respondent or year not in YEARS:
+            respondent=record['id'].strip();year=normalize_year(record['year'])
+            if not respondent:
                 raise ValueError(member+': empty id or unsupported year')
             derived=year+'_'+respondent
             if record['ID']!=derived:
@@ -146,8 +155,8 @@ def validate_person_frame(path: Path):
     if cols[:3]!=list(IDENTIFIERS):raise ValueError('KNHANES requires ID,id,year prefix')
     seen=set()
     for record in records:
-        key=(record['id'].strip(),record['year'].strip())
-        if not key[0] or key[1] not in YEARS or record['ID']!='_'.join((key[1],key[0])):
+        key=(record['id'].strip(),normalize_year(record['year']))
+        if not key[0] or record['ID']!='_'.join((key[1],key[0])):
             raise ValueError('KNHANES invalid string identity or unsupported year')
         if key in seen:raise ValueError('KNHANES duplicate respondent-year')
         seen.add(key)
