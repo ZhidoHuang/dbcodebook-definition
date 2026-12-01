@@ -33,6 +33,16 @@ local({
   book$original_vars[book$Variable==vars[1]] <- analysis_book$original_vars[1]
   book$processed_vars[book$Variable==vars[1]] <- analysis_book$processed_vars[1]
   book$count[book$Variable==vars[1]] <- 2L
+  # One source is already named as its final result. Its original English label
+  # stays in the source dictionary, while the result uses the confirmed label.
+  raw_book <- rbind(raw_book, data.frame(Variable="UNCHANGED_SOURCE", newname=vars[2],
+    Label="ORIGINAL_ENGLISH_LABEL"))
+  analysis_book$original_vars[2] <- "UNCHANGED_SOURCE"
+  analysis_book$processed_vars[2] <- vars[2]
+  analysis_book$Label[2] <- "检测二（ng/mL）"
+  book$original_vars[book$Variable==vars[2]] <- "UNCHANGED_SOURCE"
+  book$processed_vars[book$Variable==vars[2]] <- vars[2]
+  book$Label[book$Variable==vars[2]] <- "ORIGINAL_ENGLISH_LABEL"
   before_objects <- list(db=db, book=book, analysis=analysis, analysis_book=analysis_book)
   files <- c("analysis_db.xlsx", "analysis_codebook.xlsx")
   objects <- list(analysis, analysis_book)
@@ -99,7 +109,7 @@ local({
   environment(render_definition_bundle) <- environment()
   writeLines("STALE_DEFINITION", "NHANES_compact_definition.html")
   render_definition_bundle(data=db, db_data=db, codebook=book, analysis_data=analysis,
-    analysis_codebook=analysis_book, analysis_vars=vars, raw_vars=raw, raw_codebook=raw_book,
+    analysis_codebook=analysis_book, analysis_vars=vars, raw_vars=c(raw, vars[2]), raw_codebook=raw_book,
     criteria=copy$criteria, summary_meanings=setNames(analysis_book$Label, vars),
     summary_groups=setNames(rep("检测", 11), vars), component_groups=setNames(rep("检测", 11), vars), summary_entry=copy$summary_entry,
     summary_selection=NULL, summary_insight_items=copy$summary_insight_items,
@@ -119,6 +129,10 @@ local({
     all(vapply(vars, grepl, logical(1), x=html, fixed=TRUE)),
     identical(before_hashes, tools::md5sum(files)),
     identical(before_objects, list(db=db, book=book, analysis=analysis, analysis_book=analysis_book)))
+  stopifnot(grepl('>检测二（ng/mL）</td>', html, fixed=TRUE),
+    grepl('<span class="var-summary">检测二（ng/mL）</span>', html, fixed=TRUE),
+    !grepl("ORIGINAL_ENGLISH_LABEL", html, fixed=TRUE),
+    '- component card label overrides: {}' %in% readLines("NHANES_compact_QA.txt", encoding="UTF-8"))
   for (i in seq_along(files)) {
     actual <- read.xlsx(files[i])
     stopifnot(identical(names(actual), names(objects[[i]])),
@@ -142,6 +156,7 @@ local({
     analysis_vars=single, raw_vars=raw, raw_codebook=raw_book, criteria=legacy_copy$criteria,
     summary_meanings=setNames(analysis_book$Label[1], single),
     summary_groups=setNames("检测", single), component_groups=setNames("Test Module", single), summary_entry=legacy_copy$summary_entry,
+    component_card_labels=setNames("已确认的旧卡片说明（ng/mL）", single),
     summary_selection=NULL, summary_insight_items=legacy_copy$summary_insight_items,
     summary_source=list(lines=list("本主题在数据中对应 88 个原始变量，可从目录进入检索。")),
     file_stem="legacy", note_name="legacy-note.md", qa_title="legacy QA", transaction_id="fixture",
@@ -154,6 +169,14 @@ local({
   stopifnot(file.exists("NHANES_legacy_definition.html"),
     "## 定义" %in% readLines("legacy-note.md", encoding="UTF-8"),
     length(detail_calls)==4L, identical(before_hashes, tools::md5sum(files)))
+  legacy_html <- paste(readLines("NHANES_legacy_detail.html", encoding="UTF-8"), collapse="\n")
+  override_record <- grep("^- component card label overrides: ",
+    readLines("NHANES_legacy_QA.txt", encoding="UTF-8"), value=TRUE)
+  stopifnot(grepl('>已确认的旧卡片说明（ng/mL）</td>', legacy_html, fixed=TRUE),
+    grepl('<span class="var-summary">已确认的旧卡片说明（ng/mL）</span>', legacy_html, fixed=TRUE),
+    identical(jsonlite::fromJSON(sub("^- component card label overrides: ", "", override_record))[[single]],
+      "已确认的旧卡片说明（ng/mL）"),
+    identical(before_objects, list(db=db, book=book, analysis=analysis, analysis_book=analysis_book)))
   # A calculated intermediate is displayed, while its raw input is never charted.
   component_db <- db
   component_db$deficit <- as.integer(component_db[[single]] > 1)

@@ -85,9 +85,20 @@ class DefinedSurfaceParser(HTMLParser):
         self.detail_groups: list[tuple[str, str]] = []
         self.group_titles: list[tuple[str, str, str]] = []
         self._title = None
+        self.overview_labels: list[tuple[str, str]] = []
+        self.detail_labels: list[tuple[str, str]] = []
+        self._headers = []
+        self._row = None
+        self._cell = None
+        self._row_variables = []
+        self._detail_variable = None
+        self._summary = None
+        self._summary_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
+        if self._summary is not None and tag not in {"br", "hr", "img", "input", "meta", "link"}:
+            self._summary_depth += 1
         group = values.get("data-component-group")
         if group is not None and values.get("data-variable-role") in {"source", "component", "defined"}:
             if tag == "a":
@@ -101,10 +112,16 @@ class DefinedSurfaceParser(HTMLParser):
                     or "heatmap-table" in (values.get("class", "") or "").split()):
                 self.overview_count += 1
                 self.overview_depth = 1
+                self._headers = []
             elif self.overview_depth:
                 self.overview_depth += 1
         href = values.get("href", "") or ""
+        if self.overview_depth and tag == "tr":
+            self._row, self._row_variables = [], []
+        if self.overview_depth and tag in {"td", "th"} and self._row is not None:
+            self._cell = []
         if self.overview_depth and tag == "a" and href.startswith("#var-"):
+            self._row_variables.append(href[len("#var-"):])
             self.overview_variables.append(href[len("#var-"):])
             if self.current_overview_role == "component":
                 self.component_overview_variables.append(href[len("#var-"):])
@@ -117,13 +134,38 @@ class DefinedSurfaceParser(HTMLParser):
         if variable:
             self.variables.append(variable)
         if is_detail and (values.get("id", "") or "").startswith("var-"):
+            self._detail_variable = values["id"][4:]
             self.detail_groups.append((values["id"][4:], self.current_detail_group))
+        if tag == "span" and "var-summary" in (values.get("class", "") or "").split():
+            self._summary = []
+            self._summary_depth = 1
 
     def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+        if self._summary is not None:
+            self._summary.append(data)
         if self._title is not None:
             self._title[3].append(data)
 
     def handle_endtag(self, tag: str) -> None:
+        if self._summary is not None:
+            self._summary_depth -= 1
+            if self._summary_depth == 0:
+                if self._detail_variable is not None:
+                    self.detail_labels.append((self._detail_variable, " ".join("".join(self._summary).split())))
+                self._summary = None
+        if tag in {"td", "th"} and self._cell is not None:
+            self._row.append(" ".join("".join(self._cell).split()))
+            self._cell = None
+        if tag == "tr" and self._row is not None:
+            if "easylabel" in [cell.lower() for cell in self._row] and not self._row_variables:
+                self._headers = [cell.lower() for cell in self._row]
+            for variable in self._row_variables:
+                index = self._headers.index("easylabel") if "easylabel" in self._headers else -1
+                label = self._row[index] if 0 <= index < len(self._row) else ""
+                self.overview_labels.append((variable, label))
+            self._row = None
         if self._title is not None and self._title[0] == tag:
             _, group, role, chunks = self._title
             self.group_titles.append((group, role, "".join(chunks).strip()))
@@ -2169,12 +2211,64 @@ def check_category_order(formal_dir: Path, note_text: str, results: list[dict], 
         ok(results, "detail/note category order", {name: extract_category_pairs(text) for name, text in materials.items()})
 
 
+def component_label_expectations(formal_dir, surface_name, variables, labels):
+    """Use analysis labels unless the renderer recorded explicit caller overrides."""
+    if surface_name == "note":
+        candidates = list(formal_dir.glob("*_QA.txt"))
+        if len(candidates) > 1:
+            raise ValueError("note requires a unique formal *_QA.txt for label overrides")
+    else:
+        stem = Path(surface_name).stem.removesuffix("_detail")
+        candidates = [formal_dir / f"{stem}_QA.txt"]
+    overrides = {}
+    for path in candidates:
+        if not path.is_file():
+            continue
+        lines = [line.strip() for line in path.read_text(encoding="utf-8-sig").splitlines()
+                 if line.strip().startswith("- component card label overrides")]
+        if len(lines) > 1:
+            raise ValueError("duplicate component card label overrides records")
+        if lines:
+            if not lines[0].startswith("- component card label overrides:"):
+                raise ValueError("malformed component card label overrides record")
+            def unique_object(pairs):
+                obj = {}
+                for key, value in pairs:
+                    if key in obj:
+                        raise ValueError("duplicate label override key")
+                    obj[key] = value
+                return obj
+            overrides = json.loads(lines[0].split(":", 1)[1], object_pairs_hook=unique_object)
+            if not isinstance(overrides, dict):
+                raise ValueError("component card label overrides must be a JSON object")
+            if overrides and (set(overrides) != set(variables) or any(
+                    not isinstance(value, str) or not value.strip() for value in overrides.values())):
+                raise ValueError("nonempty label overrides must cover exactly all final variables with nonempty strings")
+    return overrides or labels
+
+
 def check_result_presentation(formal_dir, note_text, variables, labels, results, record=None):
     """One order across explicit result surfaces, with source columns filtered out."""
     for name, text in [("note", note_text)] + [
             (path.name, path.read_text(encoding="utf-8-sig")) for path in formal_dir.glob("*_detail.html")]:
         parser = DefinedSurfaceParser()
         parser.feed(text)
+        if labels and any(value is not None for value in labels.values()):
+            try:
+                expected_labels = component_label_expectations(formal_dir, name, variables, labels)
+                if set(variables) - set(expected_labels):
+                    raise ValueError("analysis labels do not cover all final variables")
+                if any(not isinstance(expected_labels[v], str) or not expected_labels[v].strip() for v in variables):
+                    raise ValueError("final variable labels must be nonempty strings")
+                for kind, actual in (("overview", parser.overview_labels), ("detail", parser.detail_labels)):
+                    actual = [(variable, label) for variable, label in actual if variable in variables]
+                    expected = [(variable, " ".join(expected_labels[variable].split())) for variable in variables]
+                    if actual != expected:
+                        fail(results, f"{name} {kind} visible result labels", dict(expected=expected, actual=actual))
+                    else:
+                        ok(results, f"{name} {kind} visible result labels", actual)
+            except (ValueError, TypeError) as exc:
+                fail(results, f"{name} visible result label expectations", str(exc))
         raw_book = formal_dir / "raw_codebook.csv"
         raw_names = set()
         if raw_book.is_file():

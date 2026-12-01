@@ -32,6 +32,14 @@ def surface(names):
                 f'<span class="var-name" id="var-{html.escape(n, quote=True)}" data-defined-variable="{html.escape(n, quote=True)}">{html.escape(n)}</span>' for n in names))
 
 
+def labeled_surface(names, labels):
+    esc = lambda value: html.escape(value, quote=True)
+    return ('<table class="heatmap-table"><tr><th>Variable</th><th>original_vars</th><th>easylabel</th></tr>'
+            + ''.join(f'<tr><td><a href="#var-{esc(n)}">{esc(n)}</a></td><td>raw</td><td>{esc(labels[n])}</td></tr>' for n in names)
+            + '</table>' + ''.join(f'<div><span class="var-name" id="var-{esc(n)}">{esc(n)}</span>'
+                f'<div>source link</div><span class="var-summary"><b>{esc(labels[n])}</b></span></div>' for n in names))
+
+
 def workbook(path, rows):
     def column(index):
         name = ""
@@ -161,13 +169,62 @@ def main():
 
         # Final validation uses explicit variable identity, not Label equality.
         two = names[:2]
-        detail.write_text(surface(two), encoding='utf-8')
+        detail.write_text(labeled_surface(two, dict.fromkeys(two, 'English label')), encoding='utf-8')
         tree = '## 摘要导读\n```text 检验\n' + '\n'.join('[[result:' + v + '|中文指标]]' for v in two) + '\n```'
         (formal / '文案.md').write_text(tree, encoding='utf-8')
         result = []
         plan = {'definition_plan': [{'analysis_var': v, 'display_name': '中文' + str(i)} for i,v in enumerate(two)]}
-        c.check_result_presentation(formal, surface(two), two, dict.fromkeys(two, 'English label'), result, plan)
+        c.check_result_presentation(formal, labeled_surface(two, dict.fromkeys(two, 'English label')), two, dict.fromkeys(two, 'English label'), result, plan)
         assert all(r['ok'] for r in result), result
+
+        labels = {two[0]: '血糖（mmol/L）', two[1]: '年龄（岁）'}
+        correct = labeled_surface(two, labels)
+        qa = formal / 'topic_QA.txt'
+        def label_checks(note=correct, detail_text=correct):
+            detail.write_text(detail_text, encoding='utf-8')
+            found = []
+            c.check_result_presentation(formal, note, two, labels, found, plan)
+            return found
+        assert all(x['ok'] for x in label_checks())
+        for wrong in ('Glucose', '血糖'):
+            broken = correct.replace(labels[two[0]], wrong)
+            assert any(not x['ok'] for x in label_checks(broken, broken))
+        # Each visible surface is independently checked even if order and identity match.
+        overview_bad = correct.replace('<td>血糖（mmol/L）</td>', '<td>Glucose</td>')
+        detail_bad = correct.replace('<b>血糖（mmol/L）</b>', '<b>Glucose</b>')
+        for broken in (overview_bad, detail_bad,
+                       correct.replace('<span class="var-summary"><b>血糖（mmol/L）</b></span>', ''),
+                       correct.replace('<td>血糖（mmol/L）</td>', '<td></td>')):
+            assert any(not x['ok'] for x in label_checks(broken, correct))
+            assert any(not x['ok'] for x in label_checks(correct, broken))
+        override = {two[0]: '既定卡片标签', two[1]: '既定年龄标签'}
+        overridden = labeled_surface(two, override)
+        qa.write_text('- component card label overrides: '+json.dumps(override,ensure_ascii=False),encoding='utf-8')
+        assert all(x['ok'] for x in label_checks(overridden, overridden))
+        assert any(not x['ok'] for x in label_checks())
+        for payload in ('{', 'null', '[]', '{"V.0":"部分"}',
+                        json.dumps({**override, 'raw': 'source'}),
+                        json.dumps({two[0]: '', two[1]: 'ok'}),
+                        json.dumps({two[0]: 3, two[1]: 'ok'}),
+                        '{"V.0":"a","V.0":"b","V.1":"c"}'):
+            qa.write_text('- component card label overrides: '+payload,encoding='utf-8')
+            assert any(not x['ok'] for x in label_checks()),payload
+        qa.write_text('- component card label overrides: {}\n- component card label overrides: {}',encoding='utf-8')
+        assert any(not x['ok'] for x in label_checks())
+        qa.write_text('- component card label overrides: {}',encoding='utf-8')
+        assert all(x['ok'] for x in label_checks())
+        qa.write_text('- component card label overrides {}',encoding='utf-8')
+        assert any(not x['ok'] for x in label_checks())
+        qa.write_text('- component card label overrides: {}',encoding='utf-8')
+        (formal/'other_QA.txt').write_text('- component card label overrides: {}',encoding='utf-8')
+        ambiguous = label_checks()
+        assert any(not x['ok'] and x['check']=='note visible result label expectations' for x in ambiguous)
+        assert all(x['ok'] for x in ambiguous if x['check'].startswith('topic_detail.html'))
+        (formal/'other_QA.txt').unlink()
+        # With no override line, an existing historical QA still uses analysis labels.
+        qa.write_text('existing QA without overrides',encoding='utf-8')
+        assert all(x['ok'] for x in label_checks())
+        qa.unlink()
 
         copy = "---\ntopic_kind: module\n---\n"
         (formal / "文案.md").write_text(copy, encoding="utf-8")

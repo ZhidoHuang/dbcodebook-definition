@@ -122,9 +122,24 @@ def period_keys(label, survey_periods=None):
         match = re.fullmatch(r"\s*(\d{4})\s*[–—-]\s*(\d{4})\s*", str(value))
         if match:
             cycles[period_key(value)] = tuple(map(int, match.groups()))
-    for part in re.split(r"[；;、]", label):
+    wave_enumeration = False
+    parts = re.split(r"([；;、,，])", label)
+    for index in range(0, len(parts), 2):
+        # A semicolon starts a separate scope; only adjacent enumeration
+        # members may inherit an explicit Wave prefix.
+        if index and parts[index - 1] in (";", "；"):
+            wave_enumeration = False
+        part = parts[index]
         part = part.strip()
+        explicit_wave = re.fullmatch(r"Wave\s*\d+(?:\s*[–—-]\s*(?:Wave\s*)?\d+)?", part, re.I)
+        if wave_enumeration and re.fullmatch(r"\d{1,3}", part):
+            if not 0 < int(part) <= 100:
+                raise ValueError("Invalid questionnaire Wave enumeration: " + part)
+            part = "Wave " + str(int(part))
+        elif part:
+            wave_enumeration = bool(explicit_wave)
         if period_key(part) in cycles:
+            wave_enumeration = False
             result.append(period_key(part))
             continue
         match = re.fullmatch(r"Wave\s*(\d+)\s*[–—-]\s*(?:Wave\s*)?(\d+)", part, re.I)

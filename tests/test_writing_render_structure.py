@@ -45,11 +45,11 @@ base = """# 示例 — 行动能力（Mobility）
 
 #### 定义逻辑
 
-① 胰岛素 <P75 记为 [0]，来源如下。
+① **85岁**、胰岛素 <P75 记为 [0]，来源如下。
 
 | 波次 | 数据变量 | 备注 |
 | --- | :---: | ---: |
-| Wave 1 | `w01C205` | <39 或 >178、>=2、≤3，原值 [1] 与 [<5]、[>=5] |
+| Wave 1 | **`w01C205`** | **<39 或 >178**、>=2、≤3，原值 [1] 与 [<5]、[>=5] |
 | Wave 2 | `w02C205` | A\\|B<br>`<br>` |
 | Wave 3 | `w03C205` | - 三次读数取均值<br>- 保留 `x<br>y` 的记录<br>- 超过阈值记 1 分 |
 | Wave 4 | `w04C205` | ① 有效时取均值<br>② 超过阈值记 1 分 |
@@ -92,6 +92,16 @@ with tempfile.TemporaryDirectory() as temp:
 root <- Sys.getenv("DBCODEBOOK_DEFINITION_SKILL_ROOT")
 source(file.path(root, "scripts/summary_fact_helpers.R"), encoding="UTF-8")
 source(file.path(root, "scripts/render_definition_bundle.R"), encoding="UTF-8")
+stopifnot(identical(criteria_render_inline_code("**[1]** 与 `x**2`"),
+  "<strong>[1]</strong> 与 <code>x**2</code>"))
+stopifnot(identical(criteria_render_inline_code("**<u>[1]</u>**"),
+  "<strong><u>[1]</u></strong>"))
+stopifnot(identical(criteria_render_inline_code("**<script>x</script> & <85**"),
+  "<strong>&lt;script&gt;x&lt;/script&gt; &amp; &lt;85</strong>"))
+stopifnot(identical(criteria_render_inline_code("*单星号*"), "*单星号*"))
+for (bad in c("**未闭合", "****", "** **", "**`x`", "`未闭合", "<code>x</code>")) {
+  stopifnot(inherits(try(criteria_render_inline_code(bad), silent=TRUE), "try-error"))
+}
 paths <- jsonlite::read_json("paths.json")
 for (path in paths) {
   copy <- read_definition_copy("Mob_help", path)
@@ -130,6 +140,9 @@ for (path in paths) {
             assert "① 三次读数取均值<br>② 保留 <code>x&lt;br&gt;y</code> 的记录<br>③ 超过阈值记 1 分</td>" in rendered
             assert "① 有效时取均值<br>② 超过阈值记 1 分</td>" in rendered
             assert "<code>w01C205</code>" in rendered and "<code>x|y</code>" in rendered
+            assert "<strong>85岁</strong>" in rendered and "**85岁**" not in rendered
+            assert "<strong><code>w01C205</code></strong>" in rendered
+            assert "<strong>&lt;39 或 &gt;178</strong>" in rendered
             assert "<code>x&lt;y</code>" in rendered and "text-align:center" in rendered
             assert "&lt;P75" in rendered and "&lt;39" in rendered and "&gt;178" in rendered
             assert "&gt;=2" in rendered and "≤3" in rendered and "<u>[0]</u>" in rendered and "<u>[&lt;5]</u>" in rendered and "<u>[&gt;=5]</u>" in rendered
