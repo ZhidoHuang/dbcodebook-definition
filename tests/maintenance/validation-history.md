@@ -2968,3 +2968,45 @@ reader-copy同步去掉强制中间状态说明，将六项/四项总分及五�
 本机配置下 tests/run_all.ps1 -RequireComplete 实际退出 0、ALL_SKILL_TESTS_PASS，使用已安装 skill-creator 验证器；差异检查通过。原稿、事实、修改前规则、预先核对依据、四份原始交付、事后解释及回归日志留于 Skill维护/20261130-review-blind。该结果限于同一样例的一次前后验证，不代表多主题检出率、R 审核能力或新设备完整执行质量已经验证。未修改正式主题或网站，未提交 GitHub。
 
 同日经用户确认撤回上述 tree.md 试改，恢复至本次修改前内容。原规则已有相关边界，本次单一样例改善不足以支持纳入通用规则，且偏离用户要求诊断的整篇正文、公开 R、审核质量与耗时问题。保留实际试验记录；此前写作与 R 审核交接调整未撤回。撤回只核对恢复差异，不重复运行整套测试。
+
+
+## 2026-12-01 HRS/SHARE稳定历史来源与承载期
+
+用户授权下新增analysis_source_bindings：保留真实source_group/问卷时期，逐结果期接入实际稳定来源；HRS复用独立uniqPersonID原包契约，SHARE复用uniqID与连接说明来源期核对。v7检查映射后的真实业务组，renderer声明与source record一致，从同一analysis_data写analysis_source_values.csv；output门禁核真实primary_file/primary_period人员frame不增不减、逐源期原值与未匹配NA，原始CSV不改。公开R/正文风格、审稿流程、网站均未改；renderer只新增HRS/SHARE必要声明及源值验收旁件。
+
+针对性7组测试通过：两库原包契约合成fixtures、源值/未匹配补0拒绝、辅助独有人混入拒绝、错源身份/时期拒绝、真实来源期保持、计划映射正反向、renderer声明缺失拒绝、output入口实际接入。配置既有Python/R/air环境运行tests/run_all.ps1 -RequireComplete -SkillValidator（本机已安装skill-creator验证器），退出0并ALL_SKILL_TESTS_PASS；完整日志及执行报告在本批Skill维护/20261201_童年不良经历前向测试/跨期来源验收。完整回归开始时该测试为6组，最后追加output入口负向测试单独运行7组通过。根线程同期另处理CHARLS专项周期入口，其变更与定向回归由根线程记录。
+
+这里验证的是合成传输包与当前接口，不代表HRS/SHARE主题新下载原包、实际人员匹配人数或具体ACE总分已验收；实际新包仍需按绑定运行。无Git提交/推送。
+
+## 2026-12-01 CHARLS实际生命史专项期展示
+
+用户授权修复render_definition_bundle.R的固定周期入口校验：沿用既有definition_display_periods，将实际analysis_data年份作为专项期输入，保留八个常规展示年份。未改定义、人数、数值或正文规则。新增测试直接执行生成器中的周期校验表达式，核对2014专项期可通过、2023常规期保持、遗漏真实专项期/增造时期/省略常规展示期均拒绝；独立补丁复核通过。
+
+合并当前HRS/SHARE适配后的完整tests/run_all.ps1 -RequireComplete实际退出0，ALL_SKILL_TESTS_PASS。真实CHARLS童年不良经历生成成功（R 15.04秒），2014网格正常；20,656条记录、29结果与独立逐行计算完全一致，全范围成果程序检查通过。日志和独立审核在CHARLS/076_童年不良经历过程目录，未提交或推送Git。
+
+## 2026-12-02 按展示组核对中文结果名称
+
+用户批准允许不同display_group使用相同中文名、同组或没有明确分组的重复仍拒绝，analysis_var身份不变。本轮独立验证仅在现有test_definition_display.py和test_questionnaire_evidence_gate.py增加小型回归：跨明确组同名同单位通过，同组/无组重复拒绝，缺少result身份的旧树拒绝，重复analysis_var拒绝；保留原有不同单位与树身份错配用例。未修改生产程序或规则，未改已有HRS/SHARE及2014适配。
+
+两个定向测试实际通过。使用config.local.json及已安装skill-creator quick_validate.py执行tests/run_all.ps1 -RequireComplete，进程退出0并返回ALL_SKILL_TESTS_PASS；完成现有100份Python测试脚本、R执行/渲染检查（含25项合成R测试）和Skill结构验证。各夹具注明的未实测范围仍保留；没有进行浏览器或正式网站操作。本次完整原始日志：CHARLS/076_童年不良经历过程目录中的 checker_full_regression.log。
+
+
+## 2026-12-02 ELSA稳定历史来源接口补齐
+
+经用户批准，将现有稳定来源合同扩展到ELSA：使用idauniq与Wave_id，复用原始raw_data.csv及既有ELSA CSV合同，保持来源时期、原始ID和承载期主样本人群，逐值验收运输旁件。renderer增加ELSA声明与审计身份入口，缺声明仍拒绝；只更新现有稳定来源测试，不改主题算法、写作规则或网站。应用前三个目标文件与候选base SHA完全一致；其他既有程序修改保留，未提交Git。
+
+安装后的实际接口使用ELSA真实原始105,533行验证W1/W2 DIKLIV接入W3的9,793人：来源记录匹配8,053人、未匹配1,740人（不是有效答案人数）。原值运输、原始ID及主样本框架通过；错键、改值、改ID、增人、删人5类反例拒绝。实际执行renderer审计分支，生成旁件后再经output原值与身份门禁通过；缺审计列、声明不一致和漏声明均拒绝。独立render对象可携带运输列，正式样例分析对象保持keys+analysis_vars。正式raw及codebook未改。这是运输与审计接口验证，不代表ELSA029业务主题正式生成、内容或成品已通过。
+
+完整回归首轮在第59个Python入口test_portability.py失败，前58个入口已通过，耗时438.451秒；原因是上一条维护记录带本机绝对日志路径。本轮按授权只将该路径改为过程目录相对说明，保留原验证事实。失败日志不覆盖。在过程目录使用原runner的执行副本，仅选择失败项及未执行部分，保持原配置、RequireComplete和SkillValidator，未改共享runner；实际续跑42个Python入口、1个执行器检查、9个R入口及Skill校验全部通过，退出0，耗时114.865秒，返回REMAINING_SKILL_TESTS_PASS。合并首轮58个已过Python入口，现有100个Python入口及原有配套R/Skill检查已全数通过；保留首轮失败，不冒称原整套命令退出成功。实验性source-read仍按原配置跳过。详细补丁、原始SHA、真实运输/renderer门禁回执及回归日志留ELSA/029_童年不良经历过程目录的interface_candidate。
+
+正式主题生成后的真实XLSX验收进一步发现：Excel数值型idauniq被读为整数，原CSV为字符串；原始ID保真检查查询person索引时未按前面的身份核对转为字符串，触发KeyError。此前运输探针从CSV读回，未覆盖这条数值单元格入口。后续仅将ELSA的person键读取统一为str，不改正式数据键、不做数值标准化；原始ID、主样本与逐值运输约束保留。新增XLSX读取到output身份门禁的用例在修复前精确复现故障，修复后稳定来源9组测试全过，改ID、改值、换人、增删主样本及前导零丢失反例均拒绝。真实正式工作簿按原声明完整范围重新检查，54项通过，未重新计算主题。该次补丁、失败和通过原始日志、生产检查报告留同过程目录interface_candidate/workbook_key_fix；正式结果235,032单元格与独立计算一致由主题主线另行验证。
+
+此XLSX修复后使用原tests/run_all.ps1 -RequireComplete及相同配置与SkillValidator重新完整回归，一次运行退出0并返回ALL_SKILL_TESTS_PASS，耗时762.132秒，100个Python入口及配套执行器、R和Skill检查全部完成。原有实验性source-read条件跳过仍保留；没有重复生产计算。前半段比此前回归慢，但进程与日志持续推进，未中断或重启；原日志未含逐入口时间戳，不将总耗时差虚分配到某个测试。
+
+## 2026-12-03 前向测试修复发布核对
+
+本次发布范围为上述HRS/SHARE/ELSA稳定历史来源验收、CHARLS真实专项年份展示及不同展示组允许同名中文条目，共13个文件。只读差异复核确认依赖齐全，未发现超范围修改；不改正文规则、公开R规范、保存回执程序、主题成果或网站。
+
+使用本机配置及已安装skill-creator结构校验器，执行原tests/run_all.ps1 -RequireComplete；100个Python测试入口及配套执行器、R和Skill结构检查完成，退出0并返回ALL_SKILL_TESTS_PASS。本次检查日志写入历时约181秒，详细日志留本批维护过程目录的20261203_发布收尾/release_checks.log。此结论是共享仓库发布检查，不代表重新计算或上传了五库主题。
+
+保存回执正文缺失仅保留为已观察到的非阻塞问题：现有程序已在提交前监听，收到响应即读取；SHARE、MHAS原记录均已取得成功HTTP响应并返回文章地址，未重复提交。本次不将未经验证的读取时机推断改成程序补丁。

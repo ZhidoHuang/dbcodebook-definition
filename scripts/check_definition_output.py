@@ -1035,6 +1035,14 @@ def check_identity_values(
     raw_paths: list[Path] | None = None,
     source_record: dict | None = None,
 ) -> None:
+    if (source_record or {}).get('analysis_source_bindings'):
+        from stable_source_binding import validate_analysis
+        try:
+            fact = validate_analysis(raw_path.parent, analysis_rows, analysis_header, source_record)
+            ok(results, 'stable source bindings', fact)
+        except (OSError, ValueError, KeyError) as exc:
+            fail(results, 'stable source bindings', str(exc))
+            return
     if db == 'mhas':
         if (source_record or {}).get('mhas_primary_auxiliary') is not None:
             from mhas_primary_auxiliary import validate_analysis

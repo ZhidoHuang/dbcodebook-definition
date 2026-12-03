@@ -772,8 +772,14 @@ def read_copy(path, expected_vars=None, record=None, *, require_result_identity=
             raise ValueError("definition_plan 每个最终变量都须填写已确认的 display_name")
         display_labels = [confirmed_result_label(item) or label.strip()
                           for item, label in zip(plan, labels)]
-        if len(set(display_labels)) != len(display_labels):
-            raise ValueError("definition_plan 的名称和单位须能唯一区分最终结果")
+        label_groups = {}
+        for item, label in zip(plan, display_labels):
+            group = item.get("display_group")
+            group = group.strip() if isinstance(group, str) else ""
+            seen = label_groups.setdefault(label, set())
+            if seen and (not group or "" in seen or group in seen):
+                raise ValueError("definition_plan 的名称和单位须能在同一 display_group 内唯一区分最终结果；跨组重名须明确分组")
+            seen.add(group)
     if require_result_identity or any("display_name" in item for item in plan) or any(
             'data-tree-variable=' in block.get("role_html", "") for block in result["summary_blocks"]):
         from definition_display import result_specs

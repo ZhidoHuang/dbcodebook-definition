@@ -19,3 +19,14 @@
 - 网站导出包没有明确的release标识，不能把所用官方文档版本当作包版本；其他来源仍须按实际下载包核实。
 
 - 已核实特殊产品正常UI的个人合并预览与连接说明，不等于某主题完整下载或算法验收；每次新包仍须完整键、来源和时期检查。HCAP/NL即使使用普通Wave标签，也保留独立问卷产品字段，不覆盖普通访谈。
+
+
+### 稳定历史来源接入另一结果时期
+
+HRS/SHARE可选 `analysis_source_bindings` 逐结果、逐承载期声明稳定历史来源；不改原source_groups/questionnaire_evidence/coverage的时期。每条完整字段为analysis_var、target_period、primary_file、primary_period、source_group、source_file、source_identities、source_periods、join_keys、join_type（left）、evidence、source_columns。source_columns每个元素是 `{alias, source_period, analysis_column}`，须恰好覆盖该源组每个真实来源期的每个别名；analysis_column为明确的原值接入列，不是新分析结果，不与原身份或结果名重名。
+
+主样本明确来自原始文件和原始时期：HRS只接受既有uniqPersonID独立文件，按字符HHID+PN左连；SHARE来自raw_data.csv内真实Wave，按mergeid左连。每个目标时期只能有一个主frame；不得加入辅助独有人、扩行或因未匹配删人。多期原答分别保留接入列，主题R按已核文献/问卷规则处理冲突，不由接口猜取最近一答。
+
+renderer传入与source record完全相同的字面量 `analysis_source_bindings=list(list(...))`；每条source_columns也为list(list(...))，JSON数组（含join_keys、source_periods、source_identities）在R中统一用list(...)保留相同结构。analysis_data保留这些原值接入列，缺匹配为NA（不能补0）；renderer从同一analysis_data写出 `analysis_source_values.csv`，内容为稳定个人键、结果时期和所有接入列。该过程验收文件不用于卡片或网站。结果验收先复用原始包/身份/连接说明契约，再逐人逐源期核接入原值与未匹配空值，并核实际分析主frame未改变；不能只提供声明或手填人数。原始CSV不得写回或把来源期改成承载期。接口只核来源接入，具体域组合及评分仍由主题R实现审核/结果校验负责。
+
+例如SHARE父母死亡年真实Wave6接入Wave3时，binding.source_periods为["Wave 6"]，primary_period/target_period为"Wave 3"；源值列可命名bound_dn127_1_w6。HRS归档2016经济题接入2006-2019承载frame时同样保留2016来源身份。收集时期与回顾事件时期在文案中区分。

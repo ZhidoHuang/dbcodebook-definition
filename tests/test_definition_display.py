@@ -211,6 +211,30 @@ def main():
         ambiguous = deepcopy(glucose_plan)
         ambiguous['definition_plan'][1]['unit'] = 'mmol/L'
         rejects(lambda: read_copy(path, glucose_vars, ambiguous, require_result_identity=True), '唯一区分')
+        # Explicit result identities allow equal labels only across distinct groups.
+        grouped = deepcopy(ambiguous)
+        for item, group in zip(grouped['definition_plan'], ['方法甲', '方法乙']):
+            item['display_group'] = group
+        grouped_copy = glucose_copy.replace('mg/dL', 'mmol/L')
+        path.write_text(grouped_copy, encoding='utf-8')
+        assert read_copy(path, glucose_vars, grouped, require_result_identity=True)['result_labels'] == \
+            dict.fromkeys(glucose_vars, '血糖（mmol/L）')
+        same_group = deepcopy(grouped)
+        same_group['definition_plan'][1]['display_group'] = '方法甲'
+        rejects(lambda: read_copy(path, glucose_vars, same_group, require_result_identity=True), '唯一区分')
+        ungrouped = deepcopy(grouped)
+        for item in ungrouped['definition_plan']:
+            item.pop('display_group')
+        rejects(lambda: read_copy(path, glucose_vars, ungrouped, require_result_identity=True), '唯一区分')
+        legacy_copy = grouped_copy
+        for variable in glucose_vars:
+            legacy_copy = legacy_copy.replace(f'[[result:{variable}|血糖]]', '血糖')
+        path.write_text(legacy_copy, encoding='utf-8')
+        rejects(lambda: read_copy(path, glucose_vars, grouped, require_result_identity=True), '没有 result 标记')
+        duplicate_identity = deepcopy(grouped)
+        duplicate_identity['definition_plan'][1]['analysis_var'] = glucose_vars[0]
+        path.write_text(grouped_copy, encoding='utf-8')
+        rejects(lambda: read_copy(path, glucose_vars, duplicate_identity, require_result_identity=True), '变量及顺序')
         path.write_text(glucose_copy.replace('result:Lab_glucose_mg|', 'result:Lab_glucose_mmol|'), encoding='utf-8')
         rejects(lambda: read_copy(path, glucose_vars, glucose_plan, require_result_identity=True), '最终变量或顺序不一致')
     from definition_display import display_periods, expand_period_tables

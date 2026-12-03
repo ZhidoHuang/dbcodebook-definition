@@ -509,6 +509,35 @@ def main() -> int:
         record_path.write_text(json.dumps(download_record), encoding="utf-8")
         selection_path.write_text("fa002_p\nfa003_p\n", encoding="utf-8")
         assert checker.validate_download_selection(record_path, selection_path, "001")["ok"]
+        # Equal labels across methods retain distinct variable identities in the source gate.
+        labels_record = copy.deepcopy(download_record)
+        labels_record['schema_version'] = 6
+        first = labels_record['definition_plan'][0]
+        second = {**copy.deepcopy(first), 'analysis_var': first['analysis_var'] + '_other'}
+        labels_record['definition_plan'] = [first, second]
+        labels_record['approved_analysis_vars'] = [first['analysis_var'], second['analysis_var']]
+        for item, group in zip(labels_record['definition_plan'], ['方法甲', '方法乙']):
+            item.update(display_name='工作状态', display_group=group, unit='')
+        record_path.write_text(json.dumps(labels_record), encoding='utf-8')
+        assert checker.validate_download_selection(record_path, selection_path, '001')['ok']
+        for mode in ['same_group', 'no_group', 'duplicate_identity']:
+            invalid = copy.deepcopy(labels_record)
+            if mode == 'same_group':
+                invalid['definition_plan'][1]['display_group'] = '方法甲'
+            elif mode == 'no_group':
+                for item in invalid['definition_plan']:
+                    item.pop('display_group')
+            else:
+                invalid['definition_plan'][1]['analysis_var'] = first['analysis_var']
+            record_path.write_text(json.dumps(invalid), encoding='utf-8')
+            try:
+                checker.validate_download_selection(record_path, selection_path, '001')
+            except ValueError as error:
+                expected = 'uniquely identify' if mode != 'duplicate_identity' else 'definition_plan'
+                assert expected in str(error), str(error)
+            else:
+                raise AssertionError('Accepted invalid grouped labels: ' + mode)
+        record_path.write_text(json.dumps(download_record), encoding='utf-8')
         from mixed_source_fixture import exercise
         exercise(checker, download_record, tmp, selection_path)
 

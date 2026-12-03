@@ -56,6 +56,27 @@ expect_error_contains("uppercase numeric variable is not generally exempt",
 
 charls_periods <- c(2011L, 2013L, 2015L, 2018L, 2020L, 2021L, 2022L, 2023L)
 stopifnot(identical(definition_display_periods("CHARLS", character()), as.character(charls_periods)))
+charls_cycle_guard <- Filter(function(expression) {
+  grepl("expected_charls_cycles", paste(deparse(expression), collapse = " "), fixed = TRUE)
+}, as.list(body(render_definition_bundle)))
+stopifnot(length(charls_cycle_guard) == 2L)
+check_charls_cycle_guard <- function(observed, requested) {
+  context <- new.env(parent = globalenv())
+  context$database <- "CHARLS"
+  context$analysis_data <- data.frame(year = observed)
+  context$cycle_order <- requested
+  for (expression in charls_cycle_guard) eval(expression, context)
+  TRUE
+}
+charls_life_history_periods <- as.character(sort(c(charls_periods, 2014L)))
+stopifnot(check_charls_cycle_guard("2014", charls_life_history_periods))
+stopifnot(check_charls_cycle_guard("2023", as.character(charls_periods)))
+expect_error_contains("CHARLS must retain actual life-history period",
+  check_charls_cycle_guard("2014", as.character(charls_periods)), "CHARLS target cycles")
+expect_error_contains("CHARLS cannot invent an additional period",
+  check_charls_cycle_guard("2014", sort(c(charls_life_history_periods, "2012"))), "CHARLS target cycles")
+expect_error_contains("CHARLS must retain regular display periods",
+  check_charls_cycle_guard("2014", "2014"), "CHARLS target cycles")
 mixed_charls <- data.frame(
   period = charls_periods[1:5],
   nonmissing = c(90L, 80L, 90L, 80L, 80L),

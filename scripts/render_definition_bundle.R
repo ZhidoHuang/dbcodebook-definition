@@ -878,6 +878,7 @@ render_definition_bundle <- function(
     identity_keys = NULL,
     mhas_analysis_scope = NULL,
     mhas_primary_auxiliary = NULL,
+    analysis_source_bindings = NULL,
     component_card_labels = NULL) {
   display_policy <- validate_definition_display_policy(display_policy, analysis_vars)
   database <- toupper(database)
@@ -1027,6 +1028,26 @@ render_definition_bundle <- function(
     questionnaire = if (missing(summary_selection)) "" else render_summary_selection_paragraph(summary_selection, theme_color)
   ), analysis_vars = analysis_vars)
   if (is.null(medicine_codebook)) extract_codebook <- raw_codebook
+  if (!is.null(analysis_source_bindings)) {
+    if (!database %in% c("HRS", "SHARE", "ELSA")) stop("Stable source bindings require HRS/SHARE/ELSA.")
+    record_path <- Sys.getenv("DBCODEBOOK_DEFINITION_SOURCE_RECORD")
+    if (!nzchar(record_path)) stop("Stable bindings require the source record.")
+    declared <- jsonlite::fromJSON(record_path, simplifyVector = FALSE)$analysis_source_bindings
+    if (!identical(declared, analysis_source_bindings)) stop("Renderer stable bindings differ from source record.")
+    source_columns <- unique(unlist(lapply(analysis_source_bindings, function(b) {
+      vapply(b$source_columns, function(x) x$analysis_column, character(1))
+    }), use.names = FALSE))
+    identity_columns <- if (database == "HRS") c("HHID", "PN", "year") else if (database == "ELSA") c("idauniq", "Wave_id") else c("mergeid", "Wave_id")
+    audit_columns <- c(identity_columns, source_columns)
+    if (!all(audit_columns %in% names(analysis_data))) stop("Missing transported source columns in analysis_data.")
+    utils::write.csv(analysis_data[audit_columns], "analysis_source_values.csv", row.names = FALSE, na = "", fileEncoding = "UTF-8")
+  } else {
+    record_path <- Sys.getenv("DBCODEBOOK_DEFINITION_SOURCE_RECORD")
+    if (database %in% c("HRS", "SHARE", "ELSA") && nzchar(record_path) &&
+        length(jsonlite::fromJSON(record_path, simplifyVector = FALSE)$analysis_source_bindings)) {
+      stop("Renderer must declare stable source bindings.")
+    }
+  }
   identity_contract <- definition_analysis_identity_contract(database, analysis_unit, identity_keys)
   identity_frames <- if (identical(identity_contract$analysis_unit, "household_period")) list(data, db_data, analysis_data) else list(db_data, analysis_data)
   validate_person_period_outputs(identity_frames, database, identity_contract)
@@ -1038,7 +1059,7 @@ render_definition_bundle <- function(
   library("dplyr")
   library("tidyr")
   library("dbCodeBookr")
-  expected_charls_cycles <- definition_display_periods("CHARLS", character())
+  expected_charls_cycles <- definition_display_periods("CHARLS", unique(as.character(analysis_data$year)))
   if (database == "CHARLS" && !identical(as.character(cycle_order), expected_charls_cycles)) {
     stop(
       "CHARLS target cycles must be ", paste(expected_charls_cycles, collapse = ", "), "; ",

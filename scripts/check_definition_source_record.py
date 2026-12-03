@@ -610,6 +610,8 @@ def validate_questionnaire_path_closure(
     if not isinstance(definition_plan, list) or not definition_plan:
         fail("schema v7 definition_plan must not be empty")
 
+    from stable_source_binding import validate_bindings, mapped_periods, has_coverage
+    bindings = validate_bindings(record)
     expected_groups: dict[tuple[str, str], set[str]] = {}
     planned_raw_by_variable: dict[str, set[str]] = {}
     for index, item in enumerate(definition_plan, start=1):
@@ -632,6 +634,7 @@ def validate_questionnaire_path_closure(
                 fail(f"{field}.periods contains duplicates")
             declared_periods = set(declared_values)
             available_periods = set().union(*(periods_by_group.get(g, set()) for g in planned_groups))
+            available_periods |= set().union(*(mapped_periods(bindings, analysis_var, g) for g in planned_groups))
             if not declared_periods.issubset(available_periods):
                 fail(f"{field}.periods references periods outside its sources")
         for group in planned_groups:
@@ -639,10 +642,10 @@ def validate_questionnaire_path_closure(
             if group not in periods_by_group:
                 fail(f"{field} references unknown source group: {group}")
             planned_raw_by_variable.setdefault(analysis_var, set()).update(raw_by_group[group])
-            for period in periods_by_group[group]:
+            for period in periods_by_group[group] | mapped_periods(bindings, analysis_var, group):
                 if declared_periods is not None and period not in declared_periods:
                     continue
-                if (group, period) in questionnaire_pairs:
+                if (group, period) in questionnaire_pairs or has_coverage(bindings, analysis_var, group, period, questionnaire_pairs):
                     expected_groups.setdefault((analysis_var, period), set()).add(group)
 
     closures = record.get("questionnaire_path_closure")
@@ -1129,6 +1132,9 @@ def analysis_identity_contract(record: dict | None, database: str) -> dict:
     """Only a source-record declaration can opt into CHARLS household rows."""
     record = record or {}
     validate_charls_period_mapping(record, database)
+    if record.get("analysis_source_bindings") is not None:
+        from stable_source_binding import validate_bindings
+        validate_bindings(record)
     if database.upper() == "MHAS" and record.get("mhas_primary_auxiliary") is not None:
         from mhas_primary_auxiliary import validate_record as validate_mhas_primary_auxiliary
         validate_mhas_primary_auxiliary(record)
@@ -1163,13 +1169,13 @@ def validate_render_identity_contract(source: str, record: dict, database: str) 
     code = re.sub(r"(?m)^\s*#.*$", "", source)
     code = re.sub(r"\brender_definition_bundle\s*\(", "render_definition_bundle(", code)
     if "render_definition_bundle(" not in code:
-        if contract["analysis_unit"] == "household_period" or record.get("mhas_primary_auxiliary") is not None:
+        if contract["analysis_unit"] == "household_period" or record.get("mhas_primary_auxiliary") is not None or record.get("analysis_source_bindings"):
             raise ValueError("Explicit source identity contract requires render_definition_bundle")
         return
     from definition_order import r_call_arguments
     declarations = {}
     for start, end in r_call_arguments(code, "render_definition_bundle"):
-        match = re.match(r"\s*(analysis_unit|identity_keys|mhas_primary_auxiliary)\s*=\s*(.*?)\s*$", code[start:end], re.S)
+        match = re.match(r"\s*(analysis_unit|identity_keys|mhas_primary_auxiliary|analysis_source_bindings)\s*=\s*(.*?)\s*$", code[start:end], re.S)
         if match:
             if match[1] in declarations:
                 raise ValueError("Duplicate renderer identity argument: " + match[1])
@@ -1187,6 +1193,14 @@ def validate_render_identity_contract(source: str, record: dict, database: str) 
             raise ValueError("MHAS renderer identity_keys must match the module partition declaration")
     elif keys != "NULL":
         raise ValueError("Default person_period renderer identity_keys must be NULL")
+    binding_plan = record.get("analysis_source_bindings")
+    literal = declarations.get("analysis_source_bindings", "NULL")
+    if binding_plan:
+        from mhas_primary_auxiliary import parse_r_literal
+        if literal == "NULL" or parse_r_literal(literal) != binding_plan:
+            raise ValueError("Renderer stable source bindings must match the source record literal")
+    elif literal != "NULL":
+        raise ValueError("Renderer stable bindings require a source-record contract")
     auxiliary_plan = record.get("mhas_primary_auxiliary")
     declared = declarations.get("mhas_primary_auxiliary", "NULL")
     if auxiliary_plan is not None:
@@ -1558,8 +1572,14 @@ def validate_record(
                              for item in definition_plan]
             display_labels = [confirmed_result_label(item) or name
                               for item, name in zip(definition_plan, display_names)]
-            if len(display_labels) != len(set(display_labels)):
-                fail("definition_plan display name and unit must uniquely identify each result")
+            label_groups = {}
+            for item, label in zip(definition_plan, display_labels):
+                group = item.get("display_group")
+                group = group.strip() if isinstance(group, str) else ""
+                seen = label_groups.setdefault(label, set())
+                if seen and (not group or "" in seen or group in seen):
+                    fail("definition_plan display name and unit must uniquely identify each result within a display_group; repeated labels require distinct explicit groups")
+                seen.add(group)
         if any(item.get("display_group") for item in definition_plan):
             display_groups = [nonempty_text(item.get("display_group"), "definition_plan.display_group")
                               for item in definition_plan]
