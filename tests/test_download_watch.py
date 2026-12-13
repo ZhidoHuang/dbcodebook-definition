@@ -260,7 +260,7 @@ const tab = {
     },
     locator: selector => {
       if (selector === "#tag-area .tag") return { count: async () => 1 };
-      if (selector === 'button[aria-label="下载数据"]') return {
+      if (selector === 'button[aria-label="下载数据"]:not(#download-modal button)') return {
         count: async () => 1,
         click: async () => calls.push("open-dialog")
       };

@@ -407,6 +407,15 @@ if ($definitionTask) {
   $rawCodebook = Join-Path $resolvedWorkDir "raw_codebook.csv"
 
   $resolvedSourceRecord = Resolve-RequiredPath -Path $sourceRecord -Kind "Definition source-search record"
+  $sourceRecordData = Get-Content -LiteralPath $resolvedSourceRecord -Raw | ConvertFrom-Json -AsHashtable
+  if ($sourceRecordData.food_export) {
+    if ($sourceRecordData.database -ne "NHANES") { throw "Food export requires NHANES." }
+    $foodArchive = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $resolvedWorkDir $sourceRecordData.food_export.archive))
+    try {
+      $foodBookName = if ($foodArchive.Entries.FullName -contains "raw_food_codebook.csv") { "raw_food_codebook.csv" } elseif ($foodArchive.Entries.FullName -contains "food_definitions.txt") { "food_definitions.txt" } else { "food_definitions.json" }
+    } finally { $foodArchive.Dispose() }
+    $rawCodebook = Join-Path $resolvedWorkDir $foodBookName
+  }
   if (-not $numberedTopic) {
     $topicId = [string]((Get-Content -LiteralPath $resolvedSourceRecord -Raw | ConvertFrom-Json -AsHashtable).topic_id)
     if ([string]::IsNullOrWhiteSpace($topicId)) { throw "Source record topic_id is required." }

@@ -3010,3 +3010,65 @@ reader-copy同步去掉强制中间状态说明，将六项/四项总分及五�
 使用本机配置及已安装skill-creator结构校验器，执行原tests/run_all.ps1 -RequireComplete；100个Python测试入口及配套执行器、R和Skill结构检查完成，退出0并返回ALL_SKILL_TESTS_PASS。本次检查日志写入历时约181秒，详细日志留本批维护过程目录的20261203_发布收尾/release_checks.log。此结论是共享仓库发布检查，不代表重新计算或上传了五库主题。
 
 保存回执正文缺失仅保留为已观察到的非阻塞问题：现有程序已在提交前监听，收到响应即读取；SHARE、MHAS原记录均已取得成功HTTP响应并返回文章地址，未重复提交。本次不将未经验证的读取时机推断改成程序补丁。
+
+## 2026-12-05 NHANES FPED个人日总量接口
+
+经用户明确授权，新增FPED_DR1TOT、FPED_DR2TOT两类个人日表支持，保留uniqID、独立文件、来源文档/版本/调查周期一致及SEQN+YEAR唯一约束；公开R允许这两表直接读取并保留版本身份。发布映射核实网站两表全部九个版本（2005–2023及重叠2017–2020）；其中2017-March2020版本与2017-2020调查标签分别核对，完整原包不按主题时期裁剪，不开放食物明细、MPED或FNDDS。同步NHANES profile/workflow和既有适配测试；安装目录为权威仓库junction，只改一处，无Git提交或网站改动。
+
+定向test_nhanes_adapter.py全部17项通过，含新增合成zip经inspect_archive读包、两张个人日表及来源版本反例，兼容普通表、PAQIAF/RXQ_RX明细和药物专用契约。安装版公开R读取检查器及两张合成人期表一对一连接检查通过。详细日志留NHANES/051_心血管健康_LE8执行过程的resume_b/contract_candidate；合成数据不是网站下载或生产结果。完整RequireComplete回归正在本轮执行，结果随后记录；未以定向检查替代共享完整验收。
+
+主线程复核确认九版本及2017-March2020映射，并指出FPED个人日总量不应继承旧重复明细的强制字符读取。已将该限制保持在原PAQIAF/RXQ_RX，FPED允许默认read.csv；定向R验证Core的100.0与FPED的100默认读为数值后正常一对一匹配。首轮完整回归因检查运行中映射改动触发指纹门禁；第二轮在复核修订前主动停止，均未记通过。稳定最终版随后重新运行原完整命令。
+
+最终稳定版完整执行原tests/run_all.ps1 -RequireComplete，使用本机配置及已安装skill-creator的quick_validate.py，退出0并返回ALL_SKILL_TESTS_PASS。Python入口、配套执行器/R检查（含25项合成R测试）、Skill结构检查完成，原有条件性跳过保持；详细原始日志为同过程目录full_regression_stable.log。主线程已独立复核全部九版本映射和读取规则；本轮不宣称真实网站包或LE8生产结果已验收。
+
+
+补齐固定选择入口说明：仅将references/rules/stages/02-download.md中“其他来源类型不在当前接入范围”的旧句改为保留普通完整身份、明细与FPED个人日总量使用各自完整来源身份，并链接NHANES profile；不改变其他规则、算法或程序。主线程已实际恢复验收本轮94来源、普通表及两张FPED个人日表的真实网站新包，正式原始CSV未裁剪。本条是接口真实读包验证，不代表整篇LE8成品已通过。文档补齐后的完整回归另存同过程目录full_regression_docs_stable.log，结果随后记录。
+
+固定选择说明补齐后的原完整tests/run_all.ps1 -RequireComplete实际退出0，返回ALL_SKILL_TESTS_PASS；Python入口、R检查及Skill结构校验完成。最终日志full_regression_docs_stable.log完整保留，未以先前代码版stable日志替代本次文档版验收。
+
+## 2026-12-05 NHANES食物明细接口
+
+经用户明确授权，在原NHANES导出契约和公开R读取检查中新增DRXIFF、DR1IFF、DR2IFF三类reID食物明细。应用前两脚本SHA256与审阅候选基线一致。按字典CDC原文件链接核实22个发布文件的周期映射，保留原包、原行、完整来源身份和来源类型；DR1/2IFF的默认食物行号及食物码按所选别名核对，不重复追加。仅新食物明细启用该默认列处理，普通、活动、处方、FPED个人日表保持既有路径。不开放FNDDS、MPED、DRXFCD或FPED食物明细，不改网站、生产数据库或主题算法。
+
+同步现有NHANES profile/workflow，明确食物码和行号虽默认附带，实际参与定义时仍显式登记为业务来源，SEQN/YEAR与导出元数据不计业务来源；限定旧活动/处方明细的字符读取要求，三类食物明细允许默认read.csv后在工作对象汇总至人期唯一再连接。修正原RXQ_RX表格“同上”误指FPED列的说明。原有两个适配测试文件增加相应正反例。
+
+安装后的定向Python适配19项及NHANES渲染/读取R检查通过；候选此前7项合成专项与原17项回归合计24项通过，包含原ZIP接收、默认键选中/改名、YEAR有无、重复载荷保留、错误DOC/周期拒绝和汇总后人期唯一检查。完整RequireComplete回归现按原runner、本机配置与已安装skill-creator验证器运行，结果随后登记。日志留NHANES/052_低热量甜味剂摄入过程目录interface_candidate；尚未以真实网站新包或完整主题生成验收，不提交或推送Git。
+
+最终完整执行原tests/run_all.ps1 -RequireComplete，按本机config.local.json指定程序并传入已安装skill-creator的quick_validate.py；退出0并返回ALL_SKILL_TESTS_PASS，耗时170.598秒。现有100个Python测试入口、配套执行器与R检查（含25项合成R测试）及Skill结构验证完成；原有条件性跳过保持。原始日志full_regression.log及起止/退出结果full_regression_result.json留同过程目录。此次是共享食物明细接口回归通过，不代表真实新包或低热量甜味剂业务成果已验收。
+
+后续本主题文案内容审核实际核对CDC1999与2001食物明细页，确认早期食品码为DRDIFDCD。经主线程在原授权接口说明范围内明确指示，仅将NHANES profile中的DRXFDCD笔误纠正为DRDIFDCD；运行契约并未硬编码该业务字段，程序和主题分类未变。本次为单字段来源说明勘误，已与正式来源记录和官方原页一致核对，未重跑上述完整程序回归。
+## 2026-12-08 HRS新版Tracker完整身份兼容
+
+用户明确授权“允许，仅补新版 Tracker 兼容（推荐）”。本机安装入口为junction，实际目标为本机配置的共享Skill仓库，未另建Skill副本。应用前检查git状态，保留既有NHANES接口/文档/测试及本记录的无关变更；尤其check_public_raw_reads.R内NHANES SOURCE_VERSION/FPED/食物明细读取修改均保留。原diff的R上下文因位置/换行未直接套用，按相同精确HRS片段应用，未覆盖整份现行R脚本。
+
+仅更新scripts/hrs_export_contract.py、references/databases/hrs/cross-wave-files.json、scripts/check_public_raw_reads.R：保留旧Tracker身份，新增TRACKER_FILE_CROSS_WAVE_TRACKER_RESPONDENT，允许既有4个自动连接列，维持精确完整身份、业务来源登记、独立来源文件放置、主键及字符键检查。未开放Weights文件，未改网站或定义口径。tests/test_hrs_cross_wave_export.py的既有全文件fixture同步为两个精确Tracker名附默认列并按接口表动态检查文件数；末尾原固定22个来源提示仅为旧显示文字，实际断言已覆盖两名Tracker。
+
+应用后该综合回归通过，包含下载包恢复/输出合同/R读取及旧包兼容。候选专项Python与真实R预检另留本次compat目录：新旧独立/旧合并通过，缺默认列、重复键、fresh错误合并、无关完整身份、numeric PN均拒绝。
+
+正式完整执行tests/run_all.ps1 -RequireComplete -SkillValidator（已安装的 skill-creator/scripts/quick_validate.py），使用本机config.local.json指定Python/R/Air；退出0，末尾Skill is valid!及ALL_SKILL_TESTS_PASS。100个Python入口、无安装执行器、完整R检查（含25项合成R测试）与Skill结构验证完成。日志本次HRS/001_人口学过程目录20261208_新波次更新/compat/full_regression.log，退出信息full_regression_result.json，原始三文件前后SHA256为applied-hashes.json。条件性fixture跳过仅证明其实际覆盖；不宣称真实网站下载包、2024人口学算法或成品已验收。未提交或推送Git。
+
+## 2026-12-08 下载入口同名按钮兼容
+
+用户单独明确授权仅修一行入口并继续。应用前recover_dbcodebook_export.py原件SHA256与已测候选基线一致；按字节仅将toolbar下载aria-label选择器加:not(#download-modal button)，排除弹窗内新增同aria-label的final按钮。未改网站、身份检查、唯一性门槛、attempt限制、final定位、监听先于一次点击等逻辑。tests/test_download_watch.py仅同步一个mock期待的选择器字符串；之前Tracker与NHANES变更均保留。
+
+候选专项测试使用真实CSS解析旧/新DOM、各自隐藏/打开弹窗共四种有效情形均唯一；未知入口为0、重复外部入口为2均拒绝。原生成trigger函数在Node fixture中验证有效路径先监听再一次final点击，无效路径零点击。它是本地合成fixture，不是实际网站点击证明。
+
+完整RequireComplete首轮在test_portability发现上一条HRS维护记录包含本机私有绝对路径；仅把本次自己新增的维护路径改为本机配置根目录/过程目录引用，未放宽检查。失败日志download-entry-full-regression-attempt1.log留本次HRS/001_人口学过程目录20261208_新波次更新/compat；随后按原完整命令重新执行，结果后补。没有提交或推送Git。
+
+修正维护记录路径后的完整原命令tests/run_all.ps1 -RequireComplete -SkillValidator（已安装skill-creator/scripts/quick_validate.py）实际退出0，末尾Skill is valid!及ALL_SKILL_TESTS_PASS。100个Python入口、无安装执行器、R全套检查（含25项合成R测试）与Skill结构校验完成；原有experimental source-read条件跳过保持。完整日志download-entry-full-regression.log与结果download-entry-full-regression-result.json留同一主题过程compat目录。此次是共享入口回归，真实页面下载及主题raw结果由主线当前执行单独验收。未提交或推送Git。
+
+
+## 2026-12-08：NHANES食品判定页原生下载接口
+
+- 范围：新增原包四文件契约，接入来源记录、直接CSV读取、结果字典和完整成果验收；生成材料区使用食品选择结构式与食品页入口。普通下载契约不变，不改食品分类或网站程序。
+- 实测：低热量甜味剂原包128809人期、7个保存定义/28列，其中本篇实际使用24列并派生8列；四文件逐字节保持，食品码×版本×周期与结构式一致。公开R生成成功，32项分析结果及完整成果机械检查通过。
+- 测试：新增11项食品包测试通过；tests/run_all.ps1 -RequireComplete（含skill-creator quick_validate）返回ALL_SKILL_TESTS_PASS。
+- 范围限制：验收证明下载内容、来源对应和取值结构；不据此证明食品分类的科学含义或替代独立算法复核。网站同步另记主题过程。
+- 记录：主题过程food_selection_20261208下skill_tests.log、formal_result_check.json及r_run.log。
+
+## 2026-12-14 HRS 与 NHANES 共享接口发布核验
+
+- HRS 新旧 Tracker 身份检查、下载入口同名按钮修正、NHANES 的 FPED 个人日总量、食物明细和食品判定页接口一起核验。此次没有改动网站或运行真实主题。
+- 12 月 9 日食品清单接口记录补充：现行下载为 raw_food.csv 和 food_definitions.txt。仍支持历史 JSON 两文件包及四文件包。原主题 food_text_20261209 执行报告记载 128809 行、4185 个食品选择还原一致。该结果来自当时的实测。
+- 本次隔离运行 tests/run_all.ps1 -RequireComplete，使用配置的 Python、R、Air 和已安装的 skill-creator 结构校验器。首轮因额外将 Air 目录加入 PATH，缺失工具的测试场景不成立。撤回该临时设置后，原套件退出 0，返回 ALL_SKILL_TESTS_PASS。共 101 个 Python 测试入口，包含 19 项 NHANES 适配测试和 14 项食品包测试。实验性 source-read 集成用例按原条件跳过。未改动检查条件。
+- 跨波来源测试的通过信息改为显示实际来源数，单独复跑新旧 Tracker 样例均通过，当前为 23 个来源。食品清单另以两个合成定义核对 Python 与 R 的五列顺序、跨行名称和指定回顾日及输出，结果一致。以上补测及全套日志留在本次维护过程目录。

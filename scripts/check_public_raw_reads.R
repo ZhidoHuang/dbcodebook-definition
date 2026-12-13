@@ -18,7 +18,7 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
   if (toupper(database) == "CHNS") identity_names <- c("ID", "IDind", "WAVE", "hhid", "COMMID", "Household_ID", "Community_ID")
   if (toupper(database) == "MHAS") identity_names <- c("ID", "Wave_id", "UNHHIDNP", "CUNICAH", "NP",
     "cunicah", "np", "unhhid", "ps3", "acthog", "ent2", "codent01", "codent03", "source_file", "source_row")
-  if (toupper(database) == "NHANES") identity_names <- c("SEQN", "YEAR", "RowIndex", "DOC_FILE")
+  if (toupper(database) == "NHANES") identity_names <- c("SEQN", "YEAR", "RowIndex", "DOC_FILE", "SOURCE_VERSION")
   if (toupper(database) == "NHANESIII") identity_names <- c("SEQN", "_survey_period", "_period")
   if (toupper(database) == "NHIS") identity_names <- c("ID","Wave_id","Survey_year","Record_id","Baseline_year","Imputation_number")
   if (household) {
@@ -33,6 +33,24 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
   if (length(boundary)) lines <- head(lines, boundary[[1]] - 1L)
   expressions <- parse(text = lines, keep.source = FALSE)
   targets <- c(dt = if (household) "raw_data_household.csv" else "raw_data.csv", name_z = "raw_codebook.csv")
+  if (!is.null(record$food_export)) {
+    if (toupper(database) != "NHANES" || !identical(record$food_export$schema_version, 1L) ||
+        !identical(record$food_export$archive, "bookapp_food_download.zip")) stop("Invalid food export contract")
+    package_files <- utils::unzip(file.path(source_dir, record$food_export$archive), list = TRUE)$Name
+    if ("raw_food_codebook.csv" %in% package_files) {
+      targets <- c(dt = "raw_food.csv", name_z = "raw_food_codebook.csv")
+    } else {
+      targets <- c(dt = "raw_food.csv")
+      json_reads <- Filter(function(x) is.call(x) && identical(x[[1]], as.name("<-")) &&
+        identical(x[[2]], as.name("food_definitions")), as.list(expressions))
+      expected_read <- if ("food_definitions.txt" %in% package_files) {
+        quote(readLines("food_definitions.txt", encoding = "UTF-8"))
+      } else quote(jsonlite::fromJSON("food_definitions.json", simplifyVector = FALSE))
+      if (!length(json_reads) || !identical(json_reads[[1]][[3]], expected_read)) {
+        stop('food_definitions must directly read the package TXT with readLines(..., encoding = "UTF-8"), or legacy JSON with jsonlite::fromJSON(..., simplifyVector = FALSE)')
+      }
+    }
+  }
   if (toupper(database) == "NHANESIII") targets[["dt"]] <- "raw_data_NHANES_III.csv"
   if (toupper(database) == "KLOSA" &&
       file.exists(file.path(source_dir, "raw_data_KLoSA_Exit.csv"))) {
@@ -148,7 +166,8 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
             (grepl("^raw_data_.+\\.csv$", args[[1]]) ||
              (toupper(database) == "NHANES" && args[[1]] == "raw_drug.csv"))) {
           if (toupper(database) == "NHANES" &&
-              !args[[1]] %in% c("raw_data_PAQIAF.csv", "raw_data_RXQ_RX.csv", "raw_drug.csv")) {
+              !args[[1]] %in% c("raw_data_PAQIAF.csv", "raw_data_RXQ_RX.csv", "raw_drug.csv", "raw_data_FPED_DR1TOT.csv", "raw_data_FPED_DR2TOT.csv",
+                "raw_data_DRXIFF.csv", "raw_data_DR1IFF.csv", "raw_data_DR2IFF.csv")) {
             stop("Unsupported NHANES repeated source file: ", args[[1]])
           }
           targets[as.character(expr[[2]])] <- args[[1]]
@@ -234,7 +253,7 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
     }
     if (length(args) == 1L) {
       if (household && target != "name_z") stop("Household raw read must preserve householdid and year as character")
-      if (target != "name_z" && toupper(database) == "NHANES" && !targets[[target]] %in% c("raw_data.csv", "raw_drug.csv")) stop("NHANES detail must preserve SEQN as character")
+      if (target != "name_z" && toupper(database) == "NHANES" && targets[[target]] %in% c("raw_data_PAQIAF.csv", "raw_data_RXQ_RX.csv")) stop("NHANES detail must preserve SEQN as character")
       if (target != "name_z" && toupper(database) == "NHANESIII") stop("NHANES III must preserve SEQN as character")
       if (target != "name_z" && toupper(database) == "NHIS") stop("NHIS must preserve ID, Wave_id and Survey_year as character")
       if (target != "name_z" && toupper(database) == "MHAS") stop("MHAS must preserve ID and Wave_id as character")
@@ -255,7 +274,7 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
     if (household && target != "name_z" && !all(c("householdid", "year") %in% ids)) stop("Household raw read must preserve both keys as character")
     if (toupper(database) == "NHANESIII" && !"SEQN" %in% ids) stop("NHANES III must preserve SEQN as character at read time")
     if (toupper(database) == "NHIS" && !all(c("ID","Wave_id","Survey_year") %in% ids)) stop("NHIS must preserve all three default keys as character at read time")
-    if (toupper(database) == "NHANES" && !targets[[target]] %in% c("raw_data.csv", "raw_drug.csv") && !"SEQN" %in% ids) {
+    if (toupper(database) == "NHANES" && targets[[target]] %in% c("raw_data_PAQIAF.csv", "raw_data_RXQ_RX.csv") && !"SEQN" %in% ids) {
       stop("NHANES detail must preserve SEQN as character")
     }
     if (toupper(database) == "MHAS" && !all(c("ID", "Wave_id") %in% ids)) stop("MHAS must preserve ID and Wave_id as character")
@@ -310,7 +329,8 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
     }
     # Tracker export defaults are metadata identities, not arbitrary OV business columns.
     if (toupper(database) == "HRS" && target != "name_z" && nzchar(source_record_path)) {
-      tracker_file <- "TRACKER_FILE_HRS_2022_EARLY_RELEASE_TRACKER_FILE_VERSION_2_RESPONDENT"
+      for (tracker_file in c("TRACKER_FILE_HRS_2022_EARLY_RELEASE_TRACKER_FILE_VERSION_2_RESPONDENT",
+                             "TRACKER_FILE_CROSS_WAVE_TRACKER_RESPONDENT")) {
       defaults <- c("OVHHID", "OVPN", "OVRESULT", "OVYEAR")
       raw_path <- file.path(source_dir, targets[[target]])
       tracker_member <- paste0("raw_data_", tracker_file, ".csv")
@@ -337,6 +357,7 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
             all(defaults %in% declared_defaults)) allowed_ids <- c(allowed_ids, "OVHHID", "OVPN")
       }
     }
+      }
     qualified_pattern <- switch(toupper(database),
       SHARE = "^intid \\(.+\\)$",
       CHNS = "^(IDind|WAVE|hhid|COMMID|Household_ID|Community_ID) \\(.+\\)$", NULL)

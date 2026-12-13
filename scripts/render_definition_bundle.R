@@ -879,7 +879,8 @@ render_definition_bundle <- function(
     mhas_analysis_scope = NULL,
     mhas_primary_auxiliary = NULL,
     analysis_source_bindings = NULL,
-    component_card_labels = NULL) {
+    component_card_labels = NULL,
+    food_expression_file = NULL) {
   display_policy <- validate_definition_display_policy(display_policy, analysis_vars)
   database <- toupper(database)
   if (!is.null(medicine_codebook)) {
@@ -1357,6 +1358,45 @@ render_definition_bundle <- function(
         '</td><td><button class="drug-extract-btn" onclick="goToExtractMedicine(this)">Go to 提取药物</button></td></tr>')
     }, character(1))
     extract_box <- c(extract_box, '<table class="drug-extract-table"><thead><tr><th>说明</th><th>命名</th><th>输入内容</th><th>定义方式</th><th>提取</th></tr></thead><tbody>', rows, '</tbody></table>')
+  }
+
+  if (!is.null(food_expression_file)) {
+    if (database != "NHANES" || !food_expression_file %in% c("food_definitions.txt", "food_definitions.json")) {
+      stop("Food selection requires the native NHANES expression file.")
+    }
+    if (identical(food_expression_file, "food_definitions.txt")) {
+      food_lines <- readLines(food_expression_file, encoding = "UTF-8")
+      food_blocks <- split(food_lines, cumsum(grepl("^定义名称：", food_lines)))
+      food_blocks <- food_blocks[names(food_blocks) != "0"]
+      selected_blocks <- Filter(function(lines) {
+        name <- sub("^变量名：", "", lines[grepl("^变量名：", lines)])
+        length(name) == 1L && any(paste0(name, c("_d1", "_g_d1", "_d2", "_g_d2")) %in% raw_vars)
+      }, food_blocks)
+      if (!length(selected_blocks)) stop("No food selections match the source variables.")
+      expression <- paste(unlist(selected_blocks, use.names = FALSE), collapse = "\n")
+    } else {
+    food_document <- jsonlite::fromJSON(food_expression_file, simplifyVector = FALSE)
+    food_specs <- food_document$definitions
+    if (is.null(food_specs)) food_specs <- list(food_document)
+    selected_specs <- Filter(function(item) {
+      outputs <- unlist(lapply(if (is.null(item$days)) list(1L, 2L) else item$days, function(day) {
+        vapply(if (is.null(item$outputs)) list("flag", "grams") else item$outputs, function(output) {
+          paste0(item$name, if (output == "grams") "_g" else "", "_d", day)
+        }, character(1))
+      }))
+      any(outputs %in% raw_vars)
+    }, food_specs)
+    if (!length(selected_specs)) stop("No food expressions match the source variables.")
+    if (is.null(food_document$definitions)) food_document <- list(definitions = selected_specs)
+    else food_document$definitions <- selected_specs
+    expression <- jsonlite::toJSON(food_document, auto_unbox = TRUE, pretty = TRUE)
+    }
+    extract_box <- c(
+      '<p>在<a href="/home/food-selection/">食品分类与选择</a>中输入下方清单，下载原始食品结果。</p>',
+      '<details><summary>食品选择清单</summary>',
+      paste0('<pre><code>', criteria_escape_code(as.character(expression)), '</code></pre>'),
+      '</details>'
+    )
   }
 
   script_lines <- readLines(

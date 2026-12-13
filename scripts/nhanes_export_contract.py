@@ -10,13 +10,56 @@ from pathlib import Path
 IDENTIFIERS = ('SEQN', 'YEAR')
 SOURCE_TYPE = '常规(唯一SEQN)'
 REPEATED_SOURCES = frozenset(('PAQIAF', 'RXQ_RX'))
-SUPPORTED_SOURCES = REPEATED_SOURCES | {SOURCE_TYPE}
+FOOD_RECORD_SOURCES = frozenset(('DRXIFF', 'DR1IFF', 'DR2IFF'))
+PERSON_DAILY_SOURCES = frozenset(('FPED_DR1TOT', 'FPED_DR2TOT'))
+SUPPORTED_SOURCES = FOOD_RECORD_SOURCES | REPEATED_SOURCES | PERSON_DAILY_SOURCES | {SOURCE_TYPE}
+# Verified against the website companion registry; source version is not always YEAR.
+FPED_RELEASES = {'FPED_DR1TOT': {'fped_dr1tot_0506': {'source_version': '2005-2006', 'year': '2005-2006'},
+                 'fped_dr1tot_0708': {'source_version': '2007-2008', 'year': '2007-2008'},
+                 'fped_dr1tot_0910': {'source_version': '2009-2010', 'year': '2009-2010'},
+                 'fped_dr1tot_1112': {'source_version': '2011-2012', 'year': '2011-2012'},
+                 'fped_dr1tot_1314': {'source_version': '2013-2014', 'year': '2013-2014'},
+                 'fped_dr1tot_1516': {'source_version': '2015-2016', 'year': '2015-2016'},
+                 'fped_dr1tot_1718': {'source_version': '2017-2018', 'year': '2017-2018'},
+                 'fped_dr1tot_1720': {'source_version': '2017-March2020', 'year': '2017-2020'},
+                 'fped_dr1tot_2123': {'source_version': '2021-2023', 'year': '2021-2023'}},
+ 'FPED_DR2TOT': {'fped_dr2tot_0506': {'source_version': '2005-2006', 'year': '2005-2006'},
+                 'fped_dr2tot_0708': {'source_version': '2007-2008', 'year': '2007-2008'},
+                 'fped_dr2tot_0910': {'source_version': '2009-2010', 'year': '2009-2010'},
+                 'fped_dr2tot_1112': {'source_version': '2011-2012', 'year': '2011-2012'},
+                 'fped_dr2tot_1314': {'source_version': '2013-2014', 'year': '2013-2014'},
+                 'fped_dr2tot_1516': {'source_version': '2015-2016', 'year': '2015-2016'},
+                 'fped_dr2tot_1718': {'source_version': '2017-2018', 'year': '2017-2018'},
+                 'fped_dr2tot_1720': {'source_version': '2017-March2020', 'year': '2017-2020'},
+                 'fped_dr2tot_2123': {'source_version': '2021-2023', 'year': '2021-2023'}}}
 MEDICINE_LISTS = {'multum': ('inVariables', 'nVariables', 'iVariables'),
                   'icd': ('icdVariables',), 'drugnames': ('dnVariables',)}
 DOCUMENT_PERIODS = {
     'PAQIAF': {'PAQIAF':'1999-2000', 'PAQIAF_B':'2001-2002', 'PAQIAF_C':'2003-2004', 'PAQIAF_D':'2005-2006'},
     'RXQ_RX': {**{('RXQ_RX' if index == 0 else 'RXQ_RX_' + chr(65 + index)):f'{1999+2*index}-{2000+2*index}' for index in range(10)}, 'P_RXQ_RX':'2017-2020'},
 }
+# Release identities verified from the local dictionary CDC source links.
+DOCUMENT_PERIODS.update({'DRXIFF': {'DRXIFF': '1999-2000', 'DRXIFF_B': '2001-2002'},
+ 'DR1IFF': {'DR1IFF_C': '2003-2004',
+            'DR1IFF_D': '2005-2006',
+            'DR1IFF_E': '2007-2008',
+            'DR1IFF_F': '2009-2010',
+            'DR1IFF_G': '2011-2012',
+            'DR1IFF_H': '2013-2014',
+            'DR1IFF_I': '2015-2016',
+            'DR1IFF_J': '2017-2018',
+            'P_DR1IFF': '2017-2020',
+            'DR1IFF_L': '2021-2023'},
+ 'DR2IFF': {'DR2IFF_C': '2003-2004',
+            'DR2IFF_D': '2005-2006',
+            'DR2IFF_E': '2007-2008',
+            'DR2IFF_F': '2009-2010',
+            'DR2IFF_G': '2011-2012',
+            'DR2IFF_H': '2013-2014',
+            'DR2IFF_I': '2015-2016',
+            'DR2IFF_J': '2017-2018',
+            'P_DR2IFF': '2017-2020',
+            'DR2IFF_L': '2021-2023'}})
 
 
 def document_period(source, document):
@@ -44,7 +87,7 @@ def _source(row):
         source = SOURCE_TYPE
     if not variable or source not in SUPPORTED_SOURCES:
         raise ValueError('NHANES source identity is unsupported: ' + row['Variable'])
-    expected_type = 'uniqID' if source == SOURCE_TYPE else 'reID'
+    expected_type = 'uniqID' if source == SOURCE_TYPE or source in PERSON_DAILY_SOURCES else 'reID'
     if row['File type'] != expected_type:
         raise ValueError('NHANES dictionary File type differs from its source identity')
     return source
@@ -62,7 +105,7 @@ def _identity(row, number, period=None):
 
 def validate_package(root, members, aliases):
     root = Path(root)
-    defaults = {'SEQN', 'YEAR', 'DOC_FILE', 'RowIndex'}
+    defaults = {'SEQN', 'YEAR', 'DOC_FILE', 'RowIndex', 'SOURCE_VERSION'}
     if len(set(aliases)) != len(aliases) or set(aliases) & defaults:
         raise ValueError('NHANES aliases must be unique and exclude default identities')
     with (root / 'raw_codebook.csv').open(encoding='utf-8-sig', newline='') as handle:
@@ -72,16 +115,25 @@ def validate_package(root, members, aliases):
         rows = list(reader)
     if len(rows) != len(aliases) or {r['newname'] for r in rows} != set(aliases):
         raise ValueError('NHANES dictionary aliases differ from selected sources')
-    groups = OrderedDict()
+    groups, renames = OrderedDict(), {}
     for row in rows:
-        groups.setdefault(_source(row), []).append(row['newname'])
+        source = _source(row)
+        original = row['Variable'].split(' (', 1)[0]
+        if source in FOOD_RECORD_SOURCES and original in renames.setdefault(source, {}):
+            raise ValueError('Duplicate NHANES dictionary source identity')
+        renames.setdefault(source, {})[original] = row['newname']
+        groups.setdefault(source, []).append(row['newname'])
     expected = {('raw_data.csv' if source == SOURCE_TYPE else f'raw_data_{source}.csv'):source for source in groups}
     if len(members) != len(expected) or set(members) != set(expected):
         raise ValueError('NHANES data files differ from selected source types')
     facts = {}
     for filename, source in expected.items():
-        repeated = source != SOURCE_TYPE
+        daily = source in PERSON_DAILY_SOURCES
+        food = source in FOOD_RECORD_SOURCES
+        repeated = source in REPEATED_SOURCES or food
         prefix = ['RowIndex', 'DOC_FILE', 'SEQN'] if repeated else list(IDENTIFIERS)
+        if daily:
+            prefix = ['RowIndex', 'DOC_FILE', 'SOURCE_VERSION', 'YEAR', 'SEQN']
         keys, periods, documents, total = set(), set(), set(), 0
         with (root / filename).open(encoding='utf-8-sig', newline='') as handle:
             reader = csv.DictReader(handle)
@@ -89,10 +141,27 @@ def validate_package(root, members, aliases):
             has_year = 'YEAR' in header
             if repeated and has_year:
                 prefix.append('YEAR')
-            if header != prefix + groups[source]:
+            if source in ('DR1IFF', 'DR2IFF'):
+                # Website defaults precede selected fields, even when selected and renamed.
+                day = source[2]
+                prefix += [f'DR{day}ILINE', f'DR{day}IFDCD']
+            if food:
+                prefix = [renames[source].get(name, name) for name in prefix]
+                expected_header = prefix + [name for name in groups[source] if name not in prefix]
+            else:
+                expected_header = prefix + groups[source]
+            if len(set(expected_header)) != len(expected_header) or header != expected_header:
                 raise ValueError('NHANES identity or selected columns differ in ' + filename)
             for number, row in enumerate(reader, 2):
-                if repeated:
+                if daily:
+                    if row['RowIndex'] != str(number-1):
+                        raise ValueError('Invalid FPED export row index')
+                    mapped = FPED_RELEASES[source].get(row['DOC_FILE'])
+                    if mapped is None or row['SOURCE_VERSION'] != mapped['source_version'] or row['YEAR'] != mapped['year']:
+                        raise ValueError('FPED source document/version/period mismatch')
+                    documents.add(row['DOC_FILE'])
+                    period = mapped['year']
+                elif repeated:
                     if row['RowIndex'] != str(number-1) or not row['DOC_FILE'].strip():
                         raise ValueError(f'Invalid repeated-file provenance at {filename}:{number}')
                     documents.add(row['DOC_FILE'])
@@ -111,8 +180,14 @@ def validate_package(root, members, aliases):
         if not total:
             raise ValueError('NHANES export contains no rows in ' + filename)
         facts[filename] = {'rows':total, 'keys':list(IDENTIFIERS) if has_year else ['SEQN','DOC_FILE'], 'periods':sorted(periods), 'header':header}
+        if daily:
+            facts[filename].update(source_type=source, record_unit='person_daily_total',
+                join_keys=list(IDENTIFIERS), source_documents=sorted(documents),
+                provenance_columns=['RowIndex', 'DOC_FILE', 'SOURCE_VERSION'])
+        if food:
+            facts[filename].update(aggregation_keys=list(IDENTIFIERS))
         if repeated:
-            facts[filename].update(source_type=source, record_unit='repeated_person_records',
+            facts[filename].update(source_type=source, record_unit='person_food_records' if food else 'repeated_person_records',
                 person_periods=len(keys), repeated_rows=total-len(keys), provenance_columns=['RowIndex','DOC_FILE'],
                 source_documents=sorted(documents))
             if not has_year:

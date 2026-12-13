@@ -106,7 +106,7 @@ async function triggerDbCodeBookExport(
     );
   }}
 
-  const openButton = tab.playwright.locator('button[aria-label="下载数据"]');
+  const openButton = tab.playwright.locator('button[aria-label="下载数据"]:not(#download-modal button)');
   if (await openButton.count() !== 1) throw new Error("未找到唯一的下载入口；未触发下载");
   const modal = tab.playwright.locator("#download-modal");
   const modalStyle = await modal.getAttribute("style");

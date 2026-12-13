@@ -11,7 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from hrs_export_contract import (CROSS_WAVE_FILES, TRACKER_FILE, TRACKER_DEFAULTS,
+from hrs_export_contract import (CROSS_WAVE_FILES, TRACKER_FILE, TRACKER_FILES, TRACKER_DEFAULTS,
                                  cross_wave_member, validate_package)
 from recover_dbcodebook_export import inspect_archive, validate_data_members
 
@@ -50,9 +50,9 @@ def fixture(directory, families=None, core=True):
         identifiers = PERSON if kind == "uniqPersonID" else OTHER
         values = (["1992-2022|001234|010", "001234", "010", "1992-2022"] if kind == "uniqPersonID"
                   else ["1992-2022|001234|010|01", "1992-2022", "001234", "010", "01"])
-        columns = identifiers + (DEFAULTS if family == TRACKER_FILE else []) + [alias]
+        columns = identifiers + (DEFAULTS if family in TRACKER_FILES else []) + [alias]
         row = dict(zip(identifiers, values))
-        if family == TRACKER_FILE:
+        if family in TRACKER_FILES:
             row.update(dict(zip(DEFAULTS, ["000000", "000", "Not one of the HRS or AHEAD Overlap cases", ""])))
         row[alias] = "1"
         write(directory, cross_wave_member(family), columns, [row])
@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as temp:
     dictionary = fixture(directory, CROSS_WAVE_FILES)
     expected = [row["newname"] for row in dictionary]
     contract = validate_package(directory, expected_vars=expected, allow_merged=False)
-    assert len(contract["files"]) == 23
+    assert len(contract["files"]) == len(CROSS_WAVE_FILES) + 1
     assert contract["tracker_defaults"] == sorted(TRACKER_DEFAULTS)
     assert all("RowIndex" not in row["header"] for row in contract["files"].values())
     assert validate_data_members(directory, list(contract["files"]), expected, "hrs") == contract["files"]
@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as temp:
     with zipfile.ZipFile(archive, "w") as handle:
         for name in [*contract["files"], "raw_codebook.csv"]:
             handle.write(directory / name, name)
-    assert len(inspect_archive(archive, expected, "hrs")["data"]) == 23
+    assert len(inspect_archive(archive, expected, "hrs")["data"]) == len(CROSS_WAVE_FILES) + 1
     output_check(directory, expected, True)
     # The globally selected alias is still invalid when placed in another family.
     tracker = directory / cross_wave_member(TRACKER_FILE)
@@ -182,4 +182,4 @@ with tempfile.TemporaryDirectory() as temp:
     assert not (directory / "raw_data.csv").exists()
     output_check(directory, ["v_0"], True)
 
-print("HRS_CROSS_WAVE_EXPORT_PASS: 22 unique sources, scoped defaults, recovery/output/R reads and legacy comparison")
+print(f"HRS_CROSS_WAVE_EXPORT_PASS: {len(CROSS_WAVE_FILES)} unique sources, scoped defaults, recovery/output/R reads and legacy comparison")

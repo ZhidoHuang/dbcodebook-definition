@@ -927,6 +927,10 @@ def read_raw_vars(path: Path) -> list[str]:
 def read_exported_identity_vars(raw_codebook_path: Path, record: dict | None = None) -> set[str]:
     """Return automatic identity columns that are present in exported CSV files."""
 
+    if (record or {}).get("food_export"):
+        from nhanes_food_export import validate_food_package
+        validate_food_package(raw_codebook_path.parent, record)
+        return {"SEQN", "YEAR"}
     allowed = {
         "ID",
         "id",
@@ -951,6 +955,9 @@ def read_exported_identity_vars(raw_codebook_path: Path, record: dict | None = N
 def validate_download_package(formal_dir: Path, record: dict | None = None) -> dict:
     """Confirm that formal CSV content matches one original download zip."""
 
+    if (record or {}).get("food_export"):
+        from nhanes_food_export import validate_food_package
+        return validate_food_package(formal_dir, record)
     archive_path = formal_dir / "bookapp_download.zip"
     if not archive_path.is_file():
         fail(f"bookapp_download.zip does not exist: {archive_path}")
@@ -1160,6 +1167,10 @@ def analysis_identity_contract(record: dict | None, database: str) -> dict:
 def primary_raw_name(record: dict | None, database: str) -> str:
     """Resolve the original CHARLS household filename only from its explicit contract."""
     contract = analysis_identity_contract(record, database)
+    if (record or {}).get("food_export"):
+        from nhanes_food_export import food_contract
+        food_contract(record)
+        return "raw_food.csv"
     return "raw_data_household.csv" if contract["analysis_unit"] == "household_period" else "raw_data.csv"
 
 
@@ -1432,7 +1443,21 @@ def validate_record(
             record_dir=record_path.parent,
         )
     alias_family_count = validate_alias_families(record, recorded_raw)
-    raw_vars = selection if pre_download else read_raw_vars(raw_codebook_path)
+    if record.get("food_export"):
+        if pre_download:
+            fail("Food selections require the native food-page export")
+        from nhanes_food_export import validate_food_package
+        food_facts = validate_food_package(raw_codebook_path.parent, record)
+        expected_book = food_facts['dictionary_file']
+        if raw_codebook_path.name != expected_book:
+            fail("Food sources require " + expected_book)
+        raw_vars = food_facts["used_fields"]
+        for group in groups:
+            for field in group["raw_variables"]:
+                if set(group["periods"]) != set(food_facts["field_periods"].get(field, [])):
+                    fail("Food source periods differ from exported selections: " + field)
+    else:
+        raw_vars = selection if pre_download else read_raw_vars(raw_codebook_path)
     from hrs_export_contract import record_defaults, validate_package, accepts_legacy_package
     defaults = record_defaults(record)
     exported_identity_vars = defaults if pre_download else read_exported_identity_vars(raw_codebook_path, record)

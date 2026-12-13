@@ -140,7 +140,7 @@ ztooth (health status and functioning)=ztooth
 | `WRONG_PAGE` / 控件变化 / 登录状态未知 | 核实绑定页或页面结构，不换页猜选项 |
 | `SELECTION_UNCERTAIN` / `SESSION_UNAVAILABLE_OR_UNCERTAIN` | 保存结果并检查原动作。动作未结束时不重发；已结束且页面已有本批标签时，在原动作中加 `selection_resume=true`，用同一固定入口等待加载并核对完整身份和别名，不重复输入或确认。确实尚未选择时，才按完整清单重新选择，不触发下载 |
 
-- 此入口适用于已配置数据库的现有批量输入页面。NHANES 普通来源的完整身份为 `Variable (常规(唯一SEQN))`，固定入口核对 `data-source-type`；其他来源类型不在当前接入范围。
+- 此入口适用于已配置数据库的现有批量输入页面。NHANES 普通来源的完整身份为 `Variable (常规(唯一SEQN))`，固定入口核对 `data-source-type`；已接入明细及 FPED 个人日总量使用各自完整的 `Variable (数据源类型)` 身份，支持类型及文件契约见 [NHANES 数据库差异](../../databases/nhanes/profile.md)。
 - 已有独立 `Variable (File)=alias` 清单仍可用兼容参数 `--input`，新流程不再另抄一份。
 - 来源含输入分隔符或页面不再支持此格式时明确报告，不静默删改身份。
 - 离线生成成功只证明输入格式成立，不证明来源存在、已登录或获准下载；原下载准备检查仍须通过。

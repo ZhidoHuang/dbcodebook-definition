@@ -46,3 +46,24 @@ medicine_reads <- c(repeated_reads[1:2], 'drug <- read.csv("raw_drug.csv", colCl
 check_public_raw_reads(medicine_reads,"NHANES")
 check_public_raw_reads(sub(', colClasses=c(SEQN="character")', '', medicine_reads, fixed=TRUE),"NHANES")
 cat("NHANES render identities and read contract PASS; full bundle not tested by this fixture\n")
+
+fped_reads <- c(repeated_reads[1:2],
+ 'day1 <- read.csv("raw_data_FPED_DR1TOT.csv", colClasses=c(SEQN="character", YEAR="character", SOURCE_VERSION="character", DOC_FILE="character"))',
+ 'day2 <- read.csv("raw_data_FPED_DR2TOT.csv", colClasses=c(SEQN="character", YEAR="character"))')
+check_public_raw_reads(fped_reads, "NHANES")
+check_public_raw_reads(c(repeated_reads[1:2],
+ 'day1 <- read.csv("raw_data_FPED_DR1TOT.csv")',
+ 'day2 <- read.csv("raw_data_FPED_DR2TOT.csv")'), "NHANES")
+reject(check_public_raw_reads(sub('raw_data_FPED_DR1TOT.csv', 'raw_data_FPED_DR1IFF.csv', fped_reads, fixed=TRUE), "NHANES"))
+cat("FPED personal daily read contract PASS; synthetic static reads only\n")
+
+food_base <- c('dt <- read.csv("raw_data.csv")', 'name_z <- read.csv("raw_codebook.csv")')
+for (family in c("DRXIFF", "DR1IFF", "DR2IFF")) {
+  check_public_raw_reads(c(food_base, sprintf('food <- read.csv("raw_data_%s.csv")', family)), "NHANES")
+}
+for (family in c("FNDDS_MainFoodDesc", "FNDDS_FNDDSIngred", "FPED_DR1IFF", "DRXFCD")) {
+  reject(check_public_raw_reads(c(food_base, sprintf('food <- read.csv("raw_data_%s.csv")', family)), "NHANES"))
+}
+reject(check_public_raw_reads(c(food_base,
+  'food <- read.csv("raw_data_DR1IFF.csv", colClasses=c(grams="character"))'), "NHANES"))
+cat("NHANES food detail reads PASS; default food codes remain business sources when selected\n")

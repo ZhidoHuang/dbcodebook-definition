@@ -7,6 +7,7 @@ import html
 from pathlib import Path
 
 TRACKER_FILE = "TRACKER_FILE_HRS_2022_EARLY_RELEASE_TRACKER_FILE_VERSION_2_RESPONDENT"
+TRACKER_FILES = {TRACKER_FILE, "TRACKER_FILE_CROSS_WAVE_TRACKER_RESPONDENT"}
 TRACKER_DEFAULTS = {"OVHHID", "OVPN", "OVRESULT", "OVYEAR"}
 CROSS_WAVE_FILES = json.loads((Path(__file__).resolve().parents[1] /
     "references/databases/hrs/cross-wave-files.json").read_text(encoding="utf-8"))["files"]
@@ -66,7 +67,7 @@ def validate_package(directory, members=None, expected_vars=None, *,
         raise ValueError("HRS selected source files differ; missing=" + str(sorted(set(assigned) - set(members))) +
                          ", extra=" + str(sorted(set(members) - set(assigned))))
     defaults = set()
-    tracker_member = cross_wave_member(TRACKER_FILE) if split else "raw_data.csv"
+    tracker_members = {cross_wave_member(f) for f in families if f in TRACKER_FILES} if split else {"raw_data.csv"}
     reports = {}
     lowercase_periods = documented_lowercase_periods(directory)
     for member in members:
@@ -82,7 +83,7 @@ def validate_package(directory, members=None, expected_vars=None, *,
                 identities |= validate_hrs_repeat(directory, member, header)
             elif header[:len(UNIQUE_IDENTITIES[kind])] != list(UNIQUE_IDENTITIES[kind]):
                 raise ValueError("HRS source must retain its original identity columns: " + member)
-            if TRACKER_FILE in families and member == tracker_member:
+            if TRACKER_FILES.intersection(families) and member in tracker_members:
                 defaults = validate_defaults(directory / "raw_codebook.csv", header,
                                              legacy_package=legacy_package and not split)
                 identities |= defaults
@@ -140,15 +141,15 @@ def record_defaults(record):
         return set()
     pairs = [(i, a) for g in record.get("source_groups", [])
              for i, a in zip(g.get("source_identities", []), g.get("raw_variables", []))]
-    defaults = {a for i, a in pairs if a in TRACKER_DEFAULTS and i == f"{a} ({TRACKER_FILE})"}
-    if defaults and not any(i.endswith(f" ({TRACKER_FILE})") and a not in defaults for i,a in pairs):
+    defaults = {a for i, a in pairs if a in TRACKER_DEFAULTS and any(i == f"{a} ({f})" for f in TRACKER_FILES)}
+    if defaults and not any(any(i.endswith(f" ({f})") for f in TRACKER_FILES) and a not in defaults for i,a in pairs):
         raise ValueError("Tracker default columns require a selected Tracker source")
     return defaults
 
 def codebook_defaults(path):
     with Path(path).open(encoding="utf-8-sig", newline="") as h:
         rows = list(csv.DictReader(h))
-    tracker = [x for x in rows if x.get("Variable", "").endswith(f" ({TRACKER_FILE})")]
+    tracker = [x for x in rows if any(x.get("Variable", "").endswith(f" ({f})") for f in TRACKER_FILES)]
     # Old packages explicitly selected these fields and remain readable as old packages.
     manual = {x["Variable"].split(" ",1)[0] for x in tracker} & TRACKER_DEFAULTS
     return TRACKER_DEFAULTS - manual if tracker else set()

@@ -819,8 +819,17 @@ def check_analysis_workbook_contract(formal, analysis_db, analysis_codebook, raw
             medicine_fields = medicine_source_columns(formal, medicine_record)
             if set(medicine_fields) & (set(raw_vars) | set(analysis_vars) | set(identities)):
                 raise ValueError('Medicine source columns conflict with other fields')
-        with (formal / "raw_codebook.csv").open(encoding="utf-8-sig", newline="") as handle:
-            raw_rows = list(csv.DictReader(handle))
+        food_export = (medicine_record or {}).get("food_export")
+        if food_export:
+            from nhanes_food_export import validate_food_package
+            food_facts = validate_food_package(formal, medicine_record)
+            if list(raw_vars) != food_facts["used_fields"]:
+                raise ValueError("Food source list differs from source record")
+        if food_export:
+            raw_rows = food_facts['codebook']
+        else:
+            with (formal / 'raw_codebook.csv').open(encoding="utf-8-sig", newline="") as handle:
+                raw_rows = list(csv.DictReader(handle))
         raw_map = {}
         for row in raw_rows:
             alias = row.get("newname")
@@ -2561,6 +2570,21 @@ def main() -> int:
         if available:
             primary_raw_name = available[0]
 
+    food_package_contract = None
+    raw_book_name = "raw_codebook.csv"
+    if (source_record or {}).get("food_export"):
+        try:
+            from nhanes_food_export import validate_food_package
+            food_package_contract = validate_food_package(formal_dir, source_record)
+            if args.db != "nhanes" or split_csv(args.raw_vars) != food_package_contract["used_fields"]:
+                raise ValueError("Food database/source list differs from record")
+            primary_raw_name = "raw_food.csv"
+            raw_book_name = food_package_contract['dictionary_file']
+        except (OSError, ValueError) as exc:
+            fail(results, "NHANES food export", str(exc))
+            print(json.dumps({"ok": False, "checks": results}, ensure_ascii=False))
+            return 1
+
     expected_files = split_csv(args.expected_files)
     if args.db == "charls":
         from check_definition_source_record import primary_raw_name as charls_primary_raw_name
@@ -2588,7 +2612,9 @@ def main() -> int:
         except ValueError as error:
             fail(results, "public R discovery", str(error))
     if args.complete:
-        required_names = {primary_raw_name, "raw_codebook.csv", args.analysis_db, args.analysis_codebook}
+        required_names = {primary_raw_name, raw_book_name, args.analysis_db, args.analysis_codebook}
+        if food_package_contract:
+            required_names.update(food_package_contract["files"])
         if args.db in {"mhas", "knhanes", "klosa"}:
             required_names.update(path.name for path in raw_members)
         missing = required_names - set(expected_files)
@@ -2612,7 +2638,7 @@ def main() -> int:
     criteria_evolution_text = split_csv(args.criteria_evolution_text)
     if raw_vars:
         raw_data = formal_dir / primary_raw_name
-        raw_codebook = formal_dir / "raw_codebook.csv"
+        raw_codebook = formal_dir / raw_book_name
         expected_header = expected_raw_header(args.db, raw_vars)
         if args.db == "klosa":
             from klosa_adapter_contract import validate_package
@@ -2662,7 +2688,7 @@ def main() -> int:
         if args.db == "nhanes":
             try:
                 from nhanes_export_contract import validate_package
-                contract = validate_package(formal_dir, [p.name for p in formal_dir.glob("raw_data*.csv")], raw_vars)
+                contract = food_package_contract or validate_package(formal_dir, [p.name for p in formal_dir.glob("raw_data*.csv")], raw_vars)
                 nhanes_header_matches = True
                 if args.complete:
                     omitted = set(contract.get('files', {'raw_data.csv': contract})) - set(expected_files)
@@ -2790,7 +2816,9 @@ def main() -> int:
         ok(results, "raw_data rows", sum(count_csv_records(path) for path in raw_members) if args.db in {"mhas", "knhanes", "klosa"} else count_csv_records(raw_data))
 
         try:
-            if args.db == "elsa":
+            if food_package_contract:
+                codebook_vars = food_package_contract["used_fields"]
+            elif args.db == "elsa":
                 codebook_vars = read_elsa_codebook(raw_codebook)
             else:
                 codebook_vars = read_codebook_vars(raw_codebook)

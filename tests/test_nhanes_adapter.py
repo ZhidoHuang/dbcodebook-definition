@@ -13,6 +13,46 @@ from check_definition_output import check_long_table, expected_raw_header, workb
 
 
 class NhanesAdapterTests(unittest.TestCase):
+    def test_food_records_keep_defaults_aliases_cycles_and_original_rows(self):
+        from nhanes_export_contract import DOCUMENT_PERIODS
+        from recover_dbcodebook_export import inspect_archive
+        for source in ('DRXIFF', 'DR1IFF', 'DR2IFF'):
+            day = source[2]
+            code = 'DRXFDCD' if source == 'DRXIFF' else f'DR{day}IFDCD'
+            self.write('raw_codebook.csv', [['Variable','File type','newname'],
+                [f'{code} ({source})','reID','food_code'], [f'DR{day}IGRMS ({source})','reID','grams']])
+            filename = f'raw_data_{source}.csv'
+            for has_year in (True, False):
+                header = ['RowIndex','DOC_FILE','SEQN'] + (['YEAR'] if has_year else [])
+                header += ([] if source == 'DRXIFF' else [f'DR{day}ILINE']) + ['food_code','grams']
+                rows = []
+                for document, period in DOCUMENT_PERIODS[source].items():
+                    for _ in range(2):
+                        rows.append([str(len(rows)+1),document+'.xpt','100'] + ([period] if has_year else []) +
+                                    ([] if source == 'DRXIFF' else ['1']) + ['12345678','12.5'])
+                self.write(filename, [header, *rows])
+                facts = validate_package(self.root,[filename],['food_code','grams'])['files'][filename]
+                self.assertEqual(facts['rows'],len(rows))
+                self.assertEqual(facts['person_periods'],len(rows)//2)
+                self.assertEqual(facts['record_unit'],'person_food_records')
+                archive = self.root / 'synthetic_food.zip'
+                with zipfile.ZipFile(archive,'w') as package:
+                    for name in ('raw_codebook.csv',filename): package.write(self.root/name,name)
+                self.assertEqual(inspect_archive(archive,['food_code','grams'],'nhanes')['data'][filename]['rows'],len(rows))
+                rows[0][1] = 'DR1IFF_UNKNOWN'
+                self.write(filename,[header,*rows])
+                with self.assertRaises(ValueError): validate_package(self.root,[filename],['food_code','grams'])
+
+    def test_food_selection_admits_only_the_three_supported_families(self):
+        for source in ('DRXIFF','DR1IFF','DR2IFF'):
+            action = build_action(f'DR{source[2]}IGRMS ({source})=grams','http://localhost:8000/home/')
+            action['database'] = 'nhanes'
+            self.assertIn('data-source-type',browser_code(action,'select'))
+        for source in ('FNDDS_MainFoodDesc','FNDDS_FNDDSIngred','FPED_DR1IFF','DRXFCD'):
+            action = build_action(f'X ({source})=x','http://localhost:8000/home/')
+            action['database'] = 'nhanes'
+            with self.assertRaises(ValueError): browser_code(action,'select')
+
     def test_medicine_export_preserves_seqn_only_contract(self):
         specs = [{'variable':'drug_I', 'list_id':'iVariables', 'selected_values':['CATEGORY']}]
         archive = self.root / 'medicine.zip'
@@ -39,6 +79,55 @@ class NhanesAdapterTests(unittest.TestCase):
         self.assertIn('downloadCapture', action['run_script'])
         self.assertIn('dbCodeBookMarkDownloadClickRequested();', action['run_script'])
         self.assertIn('Medicine selection differs', action['run_script'])
+
+    def test_fped_full_registered_export_cycles(self):
+        from nhanes_export_contract import FPED_RELEASES
+        aliases = ['fruit1','fruit2']
+        self.write('raw_codebook.csv', [['Variable','File type','newname'],
+            ['DR1T_F_TOTAL (FPED_DR1TOT)','uniqID','fruit1'],
+            ['DR2T_F_TOTAL (FPED_DR2TOT)','uniqID','fruit2']])
+        files = []
+        for day in (1,2):
+            source = f'FPED_DR{day}TOT'
+            name = f'raw_data_{source}.csv'
+            files.append(name)
+            self.write(name, [['RowIndex','DOC_FILE','SOURCE_VERSION','YEAR','SEQN',f'fruit{day}'],
+                *[[str(i), doc, meta['source_version'], meta['year'], '1', 2]
+                  for i,(doc,meta) in enumerate(FPED_RELEASES[source].items(),1)]])
+        facts = validate_package(self.root, files, aliases)['files']
+        self.assertEqual(facts[files[0]]['rows'],9)
+        self.assertIn('2017-2020',facts[files[1]]['periods'])
+
+    def test_fped_person_daily_source_contract(self):
+        from recover_dbcodebook_export import inspect_archive
+        self.write('raw_codebook.csv', [['Variable','File type','newname'],
+            ['RIAGENDR','uniqID','sex'], ['DR1T_F_TOTAL (FPED_DR1TOT)','uniqID','fruit1'],
+            ['DR2T_F_TOTAL (FPED_DR2TOT)','uniqID','fruit2']])
+        self.write('raw_data.csv', [['SEQN','YEAR','sex'],['1','2015-2016','female']])
+        files = ['raw_data.csv']
+        for day in (1,2):
+            name = f'raw_data_FPED_DR{day}TOT.csv'
+            files.append(name)
+            self.write(name, [['RowIndex','DOC_FILE','SOURCE_VERSION','YEAR','SEQN',f'fruit{day}'],
+                ['1',f'fped_dr{day}tot_1516','2015-2016','2015-2016','1',2]])
+        facts = validate_package(self.root, files, ['sex','fruit1','fruit2'])['files']
+        self.assertEqual(facts[files[1]]['record_unit'], 'person_daily_total')
+        self.assertEqual(facts[files[2]]['join_keys'], ['SEQN','YEAR'])
+        archive = self.root / 'synthetic.zip'
+        with zipfile.ZipFile(archive,'w') as package:
+            for name in ['raw_codebook.csv', *files]:
+                package.write(self.root/name,name)
+        self.assertIn('data', inspect_archive(archive,['sex','fruit1','fruit2'],'nhanes'))
+        for document, version, period, person, index in [
+            ('fped_dr2tot_1516','2015-2016','2015-2016','1','1'),
+            ('fped_dr1tot_1516','2017-2018','2015-2016','1','1'),
+            ('fped_dr1tot_1516','2015-2016','2017-2018','1','1'),
+            ('fped_dr1tot_1516','2015-2016','2015-2016','','1'),
+            ('fped_dr1tot_1516','2015-2016','2015-2016','1','2')]:
+            self.write(files[1], [['RowIndex','DOC_FILE','SOURCE_VERSION','YEAR','SEQN','fruit1'],
+                [index,document,version,period,person,2]])
+            with self.assertRaises(ValueError):
+                validate_package(self.root, files, ['sex','fruit1','fruit2'])
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
