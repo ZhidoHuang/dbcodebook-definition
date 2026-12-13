@@ -33,6 +33,15 @@ result 名称填写核对后的方案 `display_name`，生成时按[全文术语
 
 **一、主题为根**
 
+**文献标在对应结果同行**（节选，参见[文献标记](../references/rules/copy/tree.md#文献标记)及[文末条目](#7-参考资料说明)）
+
+```tree 童年经历
+童年经历
+- [[result:Demo_child_live_parents|与生父母同住情况]] [[meta:双方／仅一方／均未同住]] · Soc Sci Med（Arpino，2023）：[[relation:根据 10 岁时是否与生母同住、是否与生父同住两项回答分类]]
+- [[result:PS_child_lonely|因缺少朋友而感到孤独的频率]] [[meta:经常／有时／很少／从不]] · Eur J Popul（Bernard，2025）
+- [[result:PS_child_friend_group|有一群相处自在的朋友的频率]] [[meta:经常／有时／很少／从不]] · SHARE 方法卷（Damri，2019）
+```
+
 **并列计算结果**（各自直接计算，彼此不合成）：
 
 ```tree 体型
@@ -744,8 +753,11 @@ Wave 1–11 的常规本人主访谈采用八道题，询问过去一周的大�
 ```markdown
 ## 参考资料说明
 
-[HRS：Psychosocial and Lifestyle Questionnaire 2006–2022 User Guide](https://hrs.isr.umich.edu/sites/default/files/biblio/HRS%202006-2022%20SAQ%20User%20Guide_0.pdf#page=36)，第 35 页：每个维度至少一半题目有效时，计算有效题得分的均值。
-[ONS（2018 年）：Measuring loneliness: guidance for use of the national indicators on surveys](https://www.ons.gov.uk/peoplepopulationandcommunity/wellbeing/methodologies/measuringlonelinessguidanceforuseofthenationalindicatorsonsurveys)，第 8 节：三题得分相加得到 3–9 分总分，直接孤独题不计入该总分。
+[Soc Sci Med（Arpino，2023）：家庭经历与晚年福祉；PMID：37939540](https://pubmed.ncbi.nlm.nih.gov/37939540/)：将 10 岁时与生父母同住的情况分为三类。
+[Eur J Popul（Bernard，2025）：童年迁居与孤独感；PMID：40690032](https://pubmed.ncbi.nlm.nih.gov/40690032/)：保留童年孤独感的四档频率。
+[SHARE Wave 7 Methodology: Panel Innovations and Life Histories 第 2.4 节（Damri，2019）：童年人际环境的测量](https://share-eric.eu/fileadmin/user_upload/Methodology_Volumes/SHARE_Methodenband_A4_WEB_Wave7MFRB.pdf#page=35)：分别衡量童年孤独感和与朋友相处时的自在感。
+[HRS：Psychosocial and Lifestyle Questionnaire 2006–2022 User Guide，第 35 页](https://hrs.isr.umich.edu/sites/default/files/biblio/HRS%202006-2022%20SAQ%20User%20Guide_0.pdf#page=36)：沿用各维度的有效题数要求和均分算法。
+[ONS（2018 年）：Measuring loneliness: guidance for use of the national indicators on surveys，第 8 节](https://www.ons.gov.uk/peoplepopulationandcommunity/wellbeing/methodologies/measuringlonelinessguidanceforuseofthenationalindicatorsonsurveys)：采用三题孤独量表的计分方法。
 ```
 
 生成器按上述材料顺序输出引用块编号；条目之间不留空行。文案中的链接和依据说明原样保留。
