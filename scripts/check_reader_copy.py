@@ -242,12 +242,22 @@ def insight_markup_content(markup, expected):
 
 
 
-def route_matches(destination, description, period=None, *, allow_topic_exit=False):
+def route_matches(destination, description, period=None, *, allow_topic_exit=False, uncoded_when=None):
     # Ignore presentation whitespace symmetrically while retaining identifier
     # boundaries: DA002 must never match DA0020 or XDA002.
     target = normalized(destination)
     if not target:
         return False
+    if uncoded_when is not None:
+        # An option row starts at the arrow. An upstream instruction also has
+        # the recorded condition. Consume only one arrow, then match all of
+        # the destination so neither a subquestion nor a second route can hide.
+        shown = normalized(description).removeprefix(normalized(uncoded_when))
+        shown = shown.lstrip("，,：:").removeprefix("→").rstrip("。.!！")
+        target = target.rstrip("。.!！")
+        if allow_topic_exit and shown in {"结束该主题", f"结束该主题（{target}）", f"结束该主题({target})"}:
+            return True
+        return shown == target
     # Strip the same Markdown presentation as normalized(), but keep spaces
     # here so an English word before DN005 does not become an identifier prefix.
     description = re.sub(r"`([^`]+)`", r"\1", str(description))
@@ -1332,6 +1342,15 @@ def validate_summary_marks(summary, rendered):
         raise ValueError(f"摘要语义标记与文案不一致：expected={expected!r}, actual={actual!r}")
 
 
+def uncoded_jump_descriptions(item, expected_jumps, rows, when):
+    """Match only the answer row. Upstream instructions may contain the same label."""
+    triggers = {normalized(jump["when"]) for jump in expected_jumps
+                if item["skip_logic"][jump["source_index"]]["kind"] == "option_skip"}
+    if {normalized(row["text"]) for row in rows if row["jump"]} != triggers:
+        return []
+    return [row["jump"] for row in rows if normalized(row["text"]) == normalized(when)]
+
+
 def questionnaire_copy_errors(copy, record):
     """Check all source/copy differences before R generation, without editing either."""
     # Use the publication check's normalization, not a looser early-stage rule.
@@ -1457,9 +1476,12 @@ def questionnaire_copy_errors(copy, record):
                 descriptions = jump_descriptions(jump["when"], rows, question["instructions"])
                 descriptions += [r["destination"] for r in shared_routes if rendered_when_matches(jump["when"], r["when"])]
                 descriptions += jump_descriptions(jump["when"], inherited_jumps, [])
+                if "uncoded_options" in item and item["skip_logic"][jump["source_index"]]["kind"] == "option_skip":
+                    descriptions = uncoded_jump_descriptions(item, expected_jumps, rows, jump["when"])
                 destination = display_route_destination(jump["destination"], item, record, period)
                 if not any(route_matches(destination, s, period,
-                                         allow_topic_exit=jump.get('presentation') == 'topic_exit')
+                                         allow_topic_exit=jump.get('presentation') == 'topic_exit',
+                                         uncoded_when=jump["when"] if "uncoded_options" in item else None)
                            for s in descriptions):
                     errors.append(f"{label}: route differs: {jump['when']} -> {jump['destination']}")
     return errors

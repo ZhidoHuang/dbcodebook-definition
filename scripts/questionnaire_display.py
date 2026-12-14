@@ -281,7 +281,8 @@ def display_answers(item, record, *, _combine=True):
     absent. Once present, a field must be complete; never silently fall back.
     Source quotations and CAPI text are read without mutation.
     """
-    validate_uncoded_options(item)
+    if validate_uncoded_options(item) and item.get("skip_logic") and "display" not in item:
+        raise ValueError("routed uncoded answers require a verified display mapping")
     policy = record.get("questionnaire_display_policy")
     if policy not in (None, POLICY):
         raise ValueError(f"unknown questionnaire_display_policy: {policy}")
@@ -512,6 +513,67 @@ def _combined_options(item, record):
 
 
 
+def _uncoded_route_ok(item, declaration, options, display):
+    """Only proved, labelled single-choice jumps. Keep source codes null."""
+    jumps = item.get("skip_logic")
+    if item.get("skip_logic_status") == "none":
+        return jumps == []
+    if (item.get("skip_logic_status") != "recorded" or not isinstance(jumps, list)
+            or not jumps or declaration["selection"] != "single"
+            or not isinstance(options, list) or not all(isinstance(o, dict) for o in options)
+            or item.get("unverified_nonessential_routes")):
+        return False
+    labels = {o.get("value"): o.get("label") for o in options
+              if isinstance(o.get("value"), str) and o["value"].strip()
+              and isinstance(o.get("label"), str) and o["label"].strip()}
+    if len(labels) != len(options) or len(set(labels.values())) != len(options):
+        return False
+    used = set()
+    for route in jumps:
+        if (not isinstance(route, dict)
+                or not all(isinstance(route.get(f), str) and route[f].strip()
+                           for f in ("when", "destination", "evidence"))
+                or not re.search(r"[A-Za-z]+[0-9]+", route["destination"])):
+            return False
+        key = route.get("option_value")
+        if route.get("kind") == "upstream_skip":
+            if key is not None or not _condition_ids(route["when"]) - {_question_alias(item["question_id"])}:
+                return False
+        elif (route.get("kind") != "option_skip" or not isinstance(key, str)
+              or key in used or key not in labels or labels[key] != route["when"]):
+            return False
+        else:
+            used.add(key)
+    if not used:
+        return False
+    if "display" not in item:
+        return True
+    rows = display.get("options")
+    translated = display.get("skip_logic")
+    if (not isinstance(rows, list) or len(rows) != len(options)
+            or any(not isinstance(row, dict) or row.get("value") != option["value"]
+                   or not isinstance(row.get("label"), str) or not row["label"].strip()
+                   for row, option in zip(rows, options))
+            or len({row["label"] for row in rows}) != len(rows)
+            or not isinstance(translated, list) or len(translated) != len(jumps)):
+        return False
+    targets = {row["value"]: row["label"] for row in rows}
+    indices = set()
+    for shown in translated:
+        if not isinstance(shown, dict):
+            return False
+        ix = shown.get("source_index")
+        if type(ix) is not int or ix not in range(len(jumps)) or ix in indices:
+            return False
+        indices.add(ix)
+        src = jumps[ix]
+        expected = targets[src["option_value"]] if src["kind"] == "option_skip" else src["when"]
+        if (shown.get("when") != expected or shown.get("destination") != src["destination"]
+                or shown.get("presentation") not in (None, "topic_exit")):
+            return False
+    return True
+
+
 def validate_uncoded_options(item):
     """Narrow declaration only; original-material facts require human review."""
     if "uncoded_options" not in item:
@@ -529,11 +591,11 @@ def validate_uncoded_options(item):
             or item.get("question_text_mode") != "verified_quote"
             or item.get("question_text_complete") is not True
             or item.get("options_complete") is not True
-            or item.get("skip_logic_status") != "none" or item.get("skip_logic") != []
+            or not _uncoded_route_ok(item, d, opts, display)
             or "combined_options" in display or display.get("record_only_option_values")
             or not isinstance(opts, list) or not opts
             or any(not isinstance(o, dict) or "original_code" not in o or o["original_code"] is not None for o in opts)):
-        raise ValueError("uncoded_options requires one period, evidenced single or multiple selection, null original codes, and no jumps, record-only or combined options")
+        raise ValueError("uncoded_options requires one period, evidenced single or multiple selection, null original codes, and no jumps except verified single-select option routing; no record-only or combined options")
     return True
 
 
@@ -552,6 +614,8 @@ def validate_uncoded_reference(item, record, period, question_id, entries):
     reference parser for ordering, uniqueness and placement, never for jumps.
     Label/order comparisons against visible rows remain in both callers.
     """
+    if item.get("skip_logic"):
+        raise ValueError("uncoded routed items must show their own options")
     validate_uncoded_options(item)
     markers = [(identifier, [identifier] if options else [], instructions)
                for identifier, options, instructions in entries]

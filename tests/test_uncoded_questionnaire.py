@@ -1,15 +1,16 @@
-"""Narrow unencoded multiple-selection contract; no database-specific inputs."""
+"""Unnumbered questionnaire options and verified single-choice routing."""
 import copy
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from questionnaire_display import validate_uncoded_options, original_option_comparison
 import check_definition_source_record as source_checker
-from check_reader_copy import read_questionnaire_copy, questionnaire_copy_errors
+from check_reader_copy import read_questionnaire_copy, questionnaire_copy_errors, route_matches
 from check_definition_readability import validate_questionnaire_rendering
 from test_questionnaire_display_answers import markup
 
@@ -34,6 +35,28 @@ def fixture():
 
 def copy_text():
     return '### 2011 年\n问卷说明。\n\n#### Q001\n您拥有下列物品吗？\n- 苹果\n- None 没有\n'
+
+
+def routed_fixture():
+    record = fixture()
+    q = record['questionnaire_evidence'][0]
+    q['uncoded_options']['selection'] = 'single'
+    q.update(question_id='Q002', question_text='Do you own a bicycle?',
+             skip_logic_status='recorded', skip_logic=[
+                 dict(kind='option_skip', option_value='item_b', when='No',
+                      destination='跳至 Q004', evidence='Page 3, Q002, No arrow.'),
+                 dict(kind='upstream_skip', when='Q001 回答否',
+                      destination='跳至 Q004', evidence='Page 2, Q001, No arrow.')])
+    for option, label in zip(q['options'], ['Yes', 'No']):
+        option['label'] = label
+    q['display'].update(question_text='您有自行车吗？',
+                        options=[dict(value='item_a', label='是'), dict(value='item_b', label='否')],
+                        skip_logic=[dict(source_index=0, when='否', destination='跳至 Q004'),
+                                    dict(source_index=1, when='Q001 回答否', destination='跳至 Q004')])
+    # The upstream instruction deliberately repeats the trigger and destination.
+    text = ('### 2011 年\n问卷说明。\n\n#### Q002\n您有自行车吗？\n'
+            '- 是\n- 否 → 跳至 Q004\n跳题说明：Q001 回答否 → 跳至 Q004\n')
+    return text, record
 
 
 class UncodedTests(unittest.TestCase):
@@ -95,29 +118,98 @@ class UncodedTests(unittest.TestCase):
         bad=copy.deepcopy(r);bad['questionnaire_evidence'][0]['options'][0]['original_code']='0'
         with self.assertRaises(ValueError): validate_uncoded_options(bad['questionnaire_evidence'][0])
 
-    def test_source_gate_validates_even_omitted_questions(self):
+    def check_source(self, record):
+        record = copy.deepcopy(record)
+        record['database'] = 'TEST'
+        q = record['questionnaire_evidence'][0]
+        q.update(local_material_path='source.txt', locator='page 3', evidence_steps=[1],
+                 applicable_population='adult', recall_period='not applicable')
+        record['questionnaire_coverage'] = [dict(source_group='group', period='2011',
+            status='questionnaire', evidence_ids=['q1'], reason='covered')]
         with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder); (root/'source.txt').write_text('Source.',encoding='utf-8')
-            old=source_checker.LOCAL_EVIDENCE_ROOTS.get('CHARLS')
-            source_checker.LOCAL_EVIDENCE_ROOTS['CHARLS']=root
-            try:
-                r=fixture(); r['database']='CHARLS'; q=r['questionnaire_evidence'][0]
-                q.update(local_material_path='source.txt', locator='page 3',
-                         evidence_steps=[1], missing_reason='', supplemental_official_url='',
-                         applicable_population='adult', recall_period='not applicable',
-                         display_required=False, display_omission_reason='test omitted',
-                         rendered_in_copy=False, copy_locator='不展示：test')
-                r['questionnaire_coverage']=[{'source_group':'group','period':'2011',
-                    'status':'questionnaire','evidence_ids':['q1'],'reason':'covered'}]
-                args=(r,[{'step':1,'action':'official_material_review'}],{'group':{'2011'}})
-                source_checker.validate_questionnaire_evidence(*args)
-                q['uncoded_options']['selection']='single'
-                source_checker.validate_questionnaire_evidence(*args)
-                q['uncoded_options']=None
-                with self.assertRaises(ValueError): source_checker.validate_questionnaire_evidence(*args)
-            finally:
-                if old is None: source_checker.LOCAL_EVIDENCE_ROOTS.pop('CHARLS',None)
-                else: source_checker.LOCAL_EVIDENCE_ROOTS['CHARLS']=old
+            root = Path(folder)
+            (root/'source.txt').write_text('Source.', encoding='utf-8')
+            with patch.dict(source_checker.LOCAL_EVIDENCE_ROOTS, TEST=root):
+                source_checker.validate_questionnaire_evidence(
+                    record, [dict(step=1, action='official_material_review')], {'group': {'2011'}})
+
+    def test_source_gate_validates_even_omitted_questions(self):
+        r = fixture()
+        q = r['questionnaire_evidence'][0]
+        q.update(display_required=False, display_omission_reason='test omitted',
+                 rendered_in_copy=False, copy_locator='不展示：test')
+        self.check_source(r)
+        q['uncoded_options']['selection'] = 'single'
+        self.check_source(r)
+        q['uncoded_options'] = None
+        with self.assertRaises(ValueError): self.check_source(r)
+
+    def test_routed_source_requires_verified_single_choice(self):
+        text, record = routed_fixture()
+        self.check_source(record)
+        before = copy.deepcopy(record)
+        before['questionnaire_evidence'][0].pop('display')
+        self.check_source(before)
+        self.check_both(text, before, False)
+        for case, mutate in {
+            'multiple': lambda q: q['uncoded_options'].update(selection='multiple'),
+            'published code': lambda q: q['options'][1].update(original_code='5'),
+            'option evidence': lambda q: q['skip_logic'][0].pop('evidence'),
+            'upstream evidence': lambda q: q['skip_logic'][1].update(evidence=' '),
+            'upstream id': lambda q: q['skip_logic'][1].update(when='回答否'),
+            'option id': lambda q: q['skip_logic'][0].update(option_value='item_a'),
+            'original label': lambda q: q['skip_logic'][0].update(when='Yes'),
+            'duplicate trigger': lambda q: q['skip_logic'].append(q['skip_logic'][0].copy()),
+            'upstream alone': lambda q: q['skip_logic'].pop(0),
+        }.items():
+            bad = copy.deepcopy(before)
+            mutate(bad['questionnaire_evidence'][0])
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                self.check_source(bad)
+
+    def test_routed_single_choice_requires_the_exact_visible_row(self):
+        text, record = routed_fixture()
+        self.check_both(text, record, True)
+        for old, new in [
+            ('- 否', '- 没有'), ('- 否', '- 5 否'),
+            ('- 否 → 跳至 Q004', '- 否'),
+            ('- 否 → 跳至 Q004', '- 否 → 跳至 Q005'),
+            ('- 是\n- 否 → 跳至 Q004', '- 是 → 跳至 Q004\n- 否'),
+            ('- 是', '- 是 → 跳至 Q004'),
+            ('Q001 回答否', 'Q001 回答是'),
+        ]:
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, text)
+                self.check_both(text.replace(old, new, 1), record, False)
+        record['questionnaire_evidence'][0]['display']['skip_logic'][0]['when'] = '是'
+        with self.assertRaises(ValueError): self.check_source(record)
+        self.check_both(text, record, False)
+
+    def test_routed_single_choice_checks_the_whole_destination(self):
+        text, record = routed_fixture()
+        for prefix in ('- 否 → ', '跳题说明：Q001 回答否 → '):
+            for wrong in ('跳至 Q004-1', '跳至 Q004 或跳至 Q005', '跳至 Q005 → 跳至 Q004'):
+                with self.subTest(prefix=prefix, wrong=wrong):
+                    self.check_both(text.replace(prefix + '跳至 Q004', prefix + wrong), record, False)
+
+        # A registered subquestion is a valid destination in its own right.
+        item = record['questionnaire_evidence'][0]
+        for routes in (item['skip_logic'], item['display']['skip_logic']):
+            routes[0]['destination'] = '跳至 Q004-1'
+        self.check_source(record)
+        self.check_both(text.replace('跳至 Q004', '跳至 Q004-1', 1), record, True)
+        self.check_both(text, record, False)
+
+    def test_uncoded_topic_exit_cannot_mask_another_destination(self):
+        def matches(description):
+            return route_matches('跳至 Q004', description, allow_topic_exit=True,
+                                 uncoded_when='否')
+
+        for good in ('→ 结束该主题。', '→ 跳至 Q004', '→ 结束该主题（跳至 Q004）'):
+            self.assertTrue(matches(good), good)
+        for bad in ('→ 跳至 Q005 → 结束该主题', '→ 结束该主题（跳至 Q004-1）',
+                    '→ 结束该主题（跳至 Q004 或跳至 Q005）'):
+            self.assertFalse(matches(bad), bad)
 
     def test_scoped_uncoded_shared_options(self):
         r=fixture();a=r['questionnaire_evidence'][0]

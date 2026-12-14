@@ -14,7 +14,7 @@ import sys
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_reader_copy import Document, validate_note, normalized, route_matches
+from check_reader_copy import Document, validate_note, normalized, route_matches, uncoded_jump_descriptions
 from definition_display import resolve_display_policy
 from questionnaire_groups import period_keys, original_options, question_matches, unverified_question_periods
 from questionnaire_groups import validate_shared_option_rows
@@ -451,9 +451,12 @@ def validate_questionnaire_rendering(
                 descriptions = jump_descriptions(jump["when"], rows, instructions)
                 descriptions += [r["destination"] for r in shared_routes if rendered_when_matches(jump["when"], r["when"])]
                 descriptions += jump_descriptions(jump["when"], inherited_jumps, [])
+                if "uncoded_options" in item and item["skip_logic"][jump["source_index"]]["kind"] == "option_skip":
+                    descriptions = uncoded_jump_descriptions(item, expected_jumps, rows, jump["when"])
                 destination = display_route_destination(jump["destination"], item, record, period)
                 if not any(route_matches(destination, text, period,
-                                         allow_topic_exit=jump.get('presentation') == 'topic_exit')
+                                         allow_topic_exit=jump.get('presentation') == 'topic_exit',
+                                         uncoded_when=jump["when"] if "uncoded_options" in item else None)
                            for text in descriptions):
                     fail(f"final note period {period} route differs for {question_id}: {jump['when']} -> {jump['destination']}")
             rendered_pairs.add((question_id or item.get("question_variable"), str(period)))
