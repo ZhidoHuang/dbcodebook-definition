@@ -43,15 +43,66 @@ class NhanesAdapterTests(unittest.TestCase):
                 self.write(filename,[header,*rows])
                 with self.assertRaises(ValueError): validate_package(self.root,[filename],['food_code','grams'])
 
-    def test_food_selection_admits_only_the_three_supported_families(self):
+    def test_food_selection_admits_registered_families(self):
         for source in ('DRXIFF','DR1IFF','DR2IFF'):
             action = build_action(f'DR{source[2]}IGRMS ({source})=grams','http://localhost:8000/home/')
             action['database'] = 'nhanes'
             self.assertIn('data-source-type',browser_code(action,'select'))
-        for source in ('FNDDS_MainFoodDesc','FNDDS_FNDDSIngred','FPED_DR1IFF','DRXFCD'):
+        for source in ('FPED_DR1IFF','FPED_DR2IFF','MPED_FOOD','CNPP_FRUIT','CNPP_ADDENDUM'):
+            action = build_action(f'X ({source})=x','http://localhost:8000/home/')
+            action['database'] = 'nhanes'
+            self.assertIn('data-source-type',browser_code(action,'select'))
+        for source in ('FNDDS_MainFoodDesc','FNDDS_FNDDSIngred','FPED_DR3IFF','DRXFCD'):
             action = build_action(f'X ({source})=x','http://localhost:8000/home/')
             action['database'] = 'nhanes'
             with self.assertRaises(ValueError): browser_code(action,'select')
+
+    def test_food_references_have_version_specific_keys(self):
+        from nhanes_export_contract import REFERENCE_RELEASES
+        for source, docs in REFERENCE_RELEASES.items():
+            filename = f'raw_data_{source}.csv'
+            book = [['Variable','File type','newname'], [f'FOODCODE ({source})','noID','code']]
+            self.write('raw_codebook.csv',book)
+            header = ['RowIndex','DOC_FILE','SOURCE_VERSION','code','MODCODE']
+            for doc, version in docs.items():
+                single = source == 'CNPP_FRUIT' and version != '2003-2004'
+                row = [1,doc,version,'11111000','' if single else '0.0']
+                other = [2,doc,version,'11111001' if single else '11111000','' if single else '123']
+                self.write(filename,[header,row,other])
+                facts = validate_package(self.root,[filename],['code'])['files'][filename]
+                self.assertEqual(facts['keys_by_version'][version],['code'] if single else ['code','MODCODE'])
+                for bad in ([2,doc,version,'11111000.0','' if single else '0'],
+                            [2,doc,version,'11111001','0' if single else ''],
+                            [2,doc,'wrong','11111001',other[-1]], [3,*other[1:]]):
+                    self.write(filename,[header,row,bad])
+                    with self.assertRaises(ValueError):
+                        validate_package(self.root,[filename],['code'])
+            book[1][1] = 'reID'
+            self.write('raw_codebook.csv',book)
+            self.write(filename,[header,row])
+            with self.assertRaises(ValueError):
+                validate_package(self.root,[filename],['code'])
+
+    def test_fped_detail_checks_day_person_period_and_line(self):
+        from nhanes_export_contract import FPED_RELEASES
+        for day in '12':
+            source = f'FPED_DR{day}IFF'
+            filename = f'raw_data_{source}.csv'
+            self.write('raw_codebook.csv',[['Variable','File type','newname'],
+                [f'DR{day}ILINE ({source})','reID','line'],[f'DR{day}I_ADD_SUGARS ({source})','reID','sugars']])
+            header = ['RowIndex','DOC_FILE','SOURCE_VERSION','YEAR','SEQN','line',f'DR{day}IFDCD',f'DR{day}MC','sugars']
+            rows = [[i,doc,m['source_version'],m['year'],'100','1','11111000','',0]
+                    for i,(doc,m) in enumerate(FPED_RELEASES[source].items(),1)]
+            rows.append([len(rows)+1,*rows[-1][1:5],2,*rows[-1][6:]])
+            self.write(filename,[header,*rows])
+            facts = validate_package(self.root,[filename],['line','sugars'])['files'][filename]
+            self.assertEqual((facts['person_periods'],facts['repeated_rows']),(9,1))
+            for index, value in [(1,'bad'),(2,'2017-2020'),(3,'2001-2002'),(4,''),(5,'1.0'),(6,''),(7,'bad')]:
+                bad = rows[-1].copy()
+                bad[index] = value
+                self.write(filename,[header,*rows[:-1],bad])
+                with self.assertRaises(ValueError):
+                    validate_package(self.root,[filename],['line','sugars'])
 
     def test_medicine_export_preserves_seqn_only_contract(self):
         specs = [{'variable':'drug_I', 'list_id':'iVariables', 'selected_values':['CATEGORY']}]

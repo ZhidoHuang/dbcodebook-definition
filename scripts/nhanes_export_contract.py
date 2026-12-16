@@ -12,7 +12,16 @@ SOURCE_TYPE = '常规(唯一SEQN)'
 REPEATED_SOURCES = frozenset(('PAQIAF', 'RXQ_RX'))
 FOOD_RECORD_SOURCES = frozenset(('DRXIFF', 'DR1IFF', 'DR2IFF'))
 PERSON_DAILY_SOURCES = frozenset(('FPED_DR1TOT', 'FPED_DR2TOT'))
-SUPPORTED_SOURCES = FOOD_RECORD_SOURCES | REPEATED_SOURCES | PERSON_DAILY_SOURCES | {SOURCE_TYPE}
+FPED_LINES = frozenset(('FPED_DR1IFF', 'FPED_DR2IFF'))
+REFERENCE_RELEASES = {
+    'MPED_FOOD': {'equiv9400': '1999-2000', 'equiv0102': '2001-2002', 'equiv0304': '2003-2004'},
+    'CNPP_FRUIT': {'cnppmyp_v1nhanes9900_wjfrt': '1999-2000',
+                   'cnppmyp_v1nhanes0102_wjfrt': '2001-2002',
+                   'cnppmyp_v1nhanes0304_wjfrt': '2003-2004'},
+    'CNPP_ADDENDUM': {'cnpp-mped2point0b-addendum': '2.0B'},
+}
+SUPPORTED_SOURCES = (FOOD_RECORD_SOURCES | REPEATED_SOURCES | PERSON_DAILY_SOURCES |
+                     FPED_LINES | set(REFERENCE_RELEASES) | {SOURCE_TYPE})
 # Verified against the website companion registry; source version is not always YEAR.
 FPED_RELEASES = {'FPED_DR1TOT': {'fped_dr1tot_0506': {'source_version': '2005-2006', 'year': '2005-2006'},
                  'fped_dr1tot_0708': {'source_version': '2007-2008', 'year': '2007-2008'},
@@ -32,6 +41,11 @@ FPED_RELEASES = {'FPED_DR1TOT': {'fped_dr1tot_0506': {'source_version': '2005-20
                  'fped_dr2tot_1718': {'source_version': '2017-2018', 'year': '2017-2018'},
                  'fped_dr2tot_1720': {'source_version': '2017-March2020', 'year': '2017-2020'},
                  'fped_dr2tot_2123': {'source_version': '2021-2023', 'year': '2021-2023'}}}
+for _source_name in FPED_LINES:
+    FPED_RELEASES[_source_name] = {
+        name.replace('tot', 'iff'): release
+        for name, release in FPED_RELEASES[_source_name.replace('IFF', 'TOT')].items()
+    }
 MEDICINE_LISTS = {'multum': ('inVariables', 'nVariables', 'iVariables'),
                   'icd': ('icdVariables',), 'drugnames': ('dnVariables',)}
 DOCUMENT_PERIODS = {
@@ -88,6 +102,8 @@ def _source(row):
     if not variable or source not in SUPPORTED_SOURCES:
         raise ValueError('NHANES source identity is unsupported: ' + row['Variable'])
     expected_type = 'uniqID' if source == SOURCE_TYPE or source in PERSON_DAILY_SOURCES else 'reID'
+    if source in REFERENCE_RELEASES:
+        expected_type = 'noID'
     if row['File type'] != expected_type:
         raise ValueError('NHANES dictionary File type differs from its source identity')
     return source
@@ -101,6 +117,74 @@ def _identity(row, number, period=None):
     if start >= end:
         raise ValueError(f'Invalid NHANES period at CSV row {number}')
     return (re.sub(r'\.0+$', '', person).lstrip('0') or '0', period)
+
+
+def _food_key(value, field, number):
+    if not re.fullmatch(r'[0-9]+(?:\.0+)?', value or ''):
+        raise ValueError(f'Invalid {field} at CSV row {number}')
+    return int(value.partition('.')[0])
+
+
+def _validate_companion(path, source, selected, names):
+    lookup = source in REFERENCE_RELEASES
+    prefix = ['RowIndex', 'DOC_FILE', 'SOURCE_VERSION']
+    if lookup:
+        fields = ['FOODCODE', 'MODCODE']
+    else:
+        day = source[-4]
+        prefix += ['YEAR', 'SEQN']
+        fields = [f'DR{day}ILINE', f'DR{day}IFDCD', f'DR{day}MC']
+    aliases = [names.get(k, k) for k in fields]
+    header = prefix + aliases + [k for k in selected if k not in aliases]
+    if len(header) != len(set(header)) or any(names.get(k, k) in selected and k not in names for k in fields):
+        raise ValueError('Aliased NHANES companion key collision')
+    seen, documents, periods, persons = set(), set(), set(), set()
+    with path.open(encoding='utf-8-sig', newline='') as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != header:
+            raise ValueError('Unexpected NHANES companion columns: ' + path.name)
+        for n, row in enumerate(reader, 2):
+            if row['RowIndex'] != str(n - 1) or None in row or row[header[-1]] is None:
+                raise ValueError(f'Invalid companion row at {path.name}:{n}')
+            doc, version = row['DOC_FILE'], row['SOURCE_VERSION']
+            documents.add(doc)
+            if lookup:
+                if REFERENCE_RELEASES[source].get(doc) != version:
+                    raise ValueError('Food reference document/version mismatch')
+                code, mod = (row[k] for k in aliases)
+                single = source == 'CNPP_FRUIT' and version != '2003-2004'
+                if single and mod:
+                    raise ValueError('Unexpected modification code in single-key CNPP reference')
+                key = (version, _food_key(code, 'FOODCODE', n),
+                       None if single else _food_key(mod, 'MODCODE', n))
+                periods.add(version)
+            else:
+                if FPED_RELEASES[source].get(doc) != dict(source_version=version, year=row['YEAR']):
+                    raise ValueError('FPED line document/version/period mismatch')
+                person = _identity(row, n)
+                persons.add(person)
+                periods.add(row['YEAR'])
+                line, code, mod = (row[k] for k in aliases)
+                _food_key(code, 'food code', n)
+                if mod:
+                    _food_key(mod, 'modification code', n)
+                key = (*person, _food_key(line, 'food line', n))
+            if key in seen:
+                raise ValueError(f'Duplicate {source} key at row {n}')
+            seen.add(key)
+    if not seen:
+        raise ValueError('Empty companion export: ' + path.name)
+    facts = dict(rows=len(seen), header=header, source_type=source, source_documents=sorted(documents),
+                 provenance_columns=prefix[:3], periods=sorted(periods))
+    if lookup:
+        facts.update(record_unit='food_reference', keys=['SOURCE_VERSION', *aliases],
+                     keys_by_version={v: aliases[:1] if source == 'CNPP_FRUIT' and v != '2003-2004'
+                                      else aliases for v in sorted(periods)})
+    else:
+        facts.update(record_unit='person_food_records', keys=[*IDENTIFIERS, aliases[0]],
+                     aggregation_keys=list(IDENTIFIERS), person_periods=len(persons),
+                     repeated_rows=len(seen) - len(persons))
+    return facts
 
 
 def validate_package(root, members, aliases):
@@ -119,7 +203,7 @@ def validate_package(root, members, aliases):
     for row in rows:
         source = _source(row)
         original = row['Variable'].split(' (', 1)[0]
-        if source in FOOD_RECORD_SOURCES and original in renames.setdefault(source, {}):
+        if source in FOOD_RECORD_SOURCES | FPED_LINES | set(REFERENCE_RELEASES) and original in renames.setdefault(source, {}):
             raise ValueError('Duplicate NHANES dictionary source identity')
         renames.setdefault(source, {})[original] = row['newname']
         groups.setdefault(source, []).append(row['newname'])
@@ -128,6 +212,9 @@ def validate_package(root, members, aliases):
         raise ValueError('NHANES data files differ from selected source types')
     facts = {}
     for filename, source in expected.items():
+        if source in REFERENCE_RELEASES or source in FPED_LINES:
+            facts[filename] = _validate_companion(root / filename, source, groups[source], renames[source])
+            continue
         daily = source in PERSON_DAILY_SOURCES
         food = source in FOOD_RECORD_SOURCES
         repeated = source in REPEATED_SOURCES or food

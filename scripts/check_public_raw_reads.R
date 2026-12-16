@@ -167,6 +167,8 @@ check_public_raw_reads <- function(lines, database = "CHARLS", source_dir = ".",
              (toupper(database) == "NHANES" && args[[1]] == "raw_drug.csv"))) {
           if (toupper(database) == "NHANES" &&
               !args[[1]] %in% c("raw_data_PAQIAF.csv", "raw_data_RXQ_RX.csv", "raw_drug.csv", "raw_data_FPED_DR1TOT.csv", "raw_data_FPED_DR2TOT.csv",
+                "raw_data_MPED_FOOD.csv", "raw_data_CNPP_FRUIT.csv", "raw_data_CNPP_ADDENDUM.csv",
+                "raw_data_FPED_DR1IFF.csv", "raw_data_FPED_DR2IFF.csv",
                 "raw_data_DRXIFF.csv", "raw_data_DR1IFF.csv", "raw_data_DR2IFF.csv")) {
             stop("Unsupported NHANES repeated source file: ", args[[1]])
           }

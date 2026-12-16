@@ -54,14 +54,14 @@ check_public_raw_reads(fped_reads, "NHANES")
 check_public_raw_reads(c(repeated_reads[1:2],
  'day1 <- read.csv("raw_data_FPED_DR1TOT.csv")',
  'day2 <- read.csv("raw_data_FPED_DR2TOT.csv")'), "NHANES")
-reject(check_public_raw_reads(sub('raw_data_FPED_DR1TOT.csv', 'raw_data_FPED_DR1IFF.csv', fped_reads, fixed=TRUE), "NHANES"))
+check_public_raw_reads(sub('raw_data_FPED_DR1TOT.csv', 'raw_data_FPED_DR1IFF.csv', fped_reads, fixed=TRUE), "NHANES")
 cat("FPED personal daily read contract PASS; synthetic static reads only\n")
 
 food_base <- c('dt <- read.csv("raw_data.csv")', 'name_z <- read.csv("raw_codebook.csv")')
-for (family in c("DRXIFF", "DR1IFF", "DR2IFF")) {
+for (family in c("DRXIFF", "DR1IFF", "DR2IFF", "MPED_FOOD", "CNPP_FRUIT", "CNPP_ADDENDUM", "FPED_DR1IFF", "FPED_DR2IFF")) {
   check_public_raw_reads(c(food_base, sprintf('food <- read.csv("raw_data_%s.csv")', family)), "NHANES")
 }
-for (family in c("FNDDS_MainFoodDesc", "FNDDS_FNDDSIngred", "FPED_DR1IFF", "DRXFCD")) {
+for (family in c("FNDDS_MainFoodDesc", "FNDDS_FNDDSIngred", "FPED_DR3IFF", "MPED_UNKNOWN", "CNPP_UNKNOWN", "DRXFCD")) {
   reject(check_public_raw_reads(c(food_base, sprintf('food <- read.csv("raw_data_%s.csv")', family)), "NHANES"))
 }
 reject(check_public_raw_reads(c(food_base,
