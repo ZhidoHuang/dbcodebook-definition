@@ -1228,13 +1228,26 @@ async function readSavedLazy(page, node, index, capture, allowedPaths, deadline)
       try {
         for(let i=0;i<documents.length;i++) {
           const target=payload.confirmation_downloads[i];
-          const fileUrl=new URL(documents[i].url,articleUrl);
-          if (!documents[i].url || fileUrl.origin!==new URL(articleUrl).origin || target.name!==documents[i].name)
+          const {url:ref,name}=documents[i];
+          if (typeof ref!=='string' || name!==target.name)
             throw new Error('Saved attachment link differs');
+          let fileUrl;
+          // Current posts expose a document reference scoped to the internal post ID.
+          if (/^[0-9a-f]{64}$/.test(ref) && /^[1-9][0-9]*$/.test(String(post.id))) {
+            fileUrl=new URL('/nodes/api/posts/'+post.id+'/documents/download/',articleUrl);
+            fileUrl.searchParams.set('url',ref);
+          } else {
+            // Older sites expose the file URL directly.
+            if (!/^(?:\/|media\/|https?:\/\/)/i.test(ref)) throw new Error('Saved attachment link differs');
+            fileUrl=new URL(ref,articleUrl);
+            if (fileUrl.origin!==current.origin) throw new Error('Saved attachment link differs');
+          }
           const downloadPromise=downloadPage.waitForEvent('download',{timeout:30000});
           downloadPromise.catch(()=>{});
-          try { await downloadPage.goto(fileUrl.href,{waitUntil:'commit',timeout:30000}); }
+          let response;
+          try { response=await downloadPage.goto(fileUrl.href,{waitUntil:'commit',timeout:30000}); }
           catch(error) { if (!/net::ERR_ABORTED/.test(String(error))) throw error; }
+          if (response) throw new Error('Expected attachment download for '+name+', received HTTP '+response.status());
           const download=await downloadPromise;
           await download.saveAs(target.path);
           if (await download.failure()) throw new Error('Saved attachment download failed');

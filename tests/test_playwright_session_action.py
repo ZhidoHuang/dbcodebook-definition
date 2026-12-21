@@ -965,11 +965,20 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
   };
   const downloadPage={
     waitForEvent:(name,options)=>{assert.equal(name,'download');assert.equal(options.timeout,30000);events.push('wait-download');
-      return new Promise(resolve=>{downloadHandler=resolve;});},
+      return new Promise((resolve,reject)=>{
+        downloadHandler=resolve;
+        if(typeof failNavigation==='number') setImmediate(()=>reject(Error('Waited for download after HTTP response')));
+      });},
     goto:async(url,options)=>{
       assert.equal(options.waitUntil,'commit');assert.equal(options.timeout,30000);assert.ok(downloadHandler);
-      const index=saved.documents.findIndex(doc=>new URL(doc.url,saved.url).href===url);assert.ok(index>=0);
+      const file=new URL(url);
+      assert.equal(file.origin,new URL(saved.url).origin);
+      const index=saved.documents.findIndex(doc=>doc.url.startsWith('/media/')
+        ? new URL(doc.url,saved.url).href===url
+        : file.pathname==='/nodes/api/posts/'+saved.id+'/documents/download/' && file.searchParams.get('url')===doc.url);
+      assert.ok(index>=0,'Use the saved internal post ID and the matching document reference');
       events.push('download-'+index);
+      if(typeof failNavigation==='number') return {status:()=>failNavigation};
       if(failNavigation) throw Error('net::ERR_CONNECTION_REFUSED');
       const deliver=downloadHandler;downloadHandler=null;
       deliver({saveAs:async path=>{assert.equal(path,DOWNLOAD_PATHS[index]);events.push('save-'+index);},failure:async()=>null});
@@ -1007,8 +1016,11 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
   await assert.rejects(()=>confirm(reusedFailure.bound),/fixture lazy read failed/);
   assert.equal(reusedFailure.closed(),1);assert.equal(reusedFailure.originalMutations(),0);
   await assert.rejects(()=>confirm(fixture(false,true,false,true).bound),/ERR_CONNECTION_REFUSED/);
-  const url=saved.documents[0].url; saved.documents[0].url='https://foreign.example/file.xlsx';
-  await assert.rejects(()=>confirm(fixture(false,true).bound),/Saved attachment link differs/);
+  const url=saved.documents[0].url;
+  for(const invalid of ['https://foreign.example/file.xlsx','',null,'a'.repeat(63),'z'.repeat(64)]) {
+    saved.documents[0].url=invalid;
+    await assert.rejects(()=>confirm(fixture(false,true).bound),/Saved attachment link differs/);
+  }
   saved.documents[0].url=url;
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """.replace('GENERATED',saved_session.scripts[1]).replace('SNAPSHOT',json.dumps(snapshot,ensure_ascii=False))
@@ -1054,6 +1066,8 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
                                     edit_url='http://localhost/nodes/edit/353/')
     mapped_snapshot = copy.deepcopy(snapshot)
     mapped_snapshot.update(url=mapped_action['payload']['post_url'], id=353)
+    for i, doc in enumerate(mapped_snapshot['documents']):
+        doc['url'] = hashlib.sha256(f'document-{i}'.encode()).hexdigest()
     for section in mapped_snapshot['sections']:
         section['url'] = section['url'].replace('/posts/123/', '/posts/353/')
     mapped_session = SavedSession()
@@ -1065,6 +1079,12 @@ function fixture(failLazy, reuse=false, loaded=false, failNavigation=false) {
     mapped_fixture = mapped_fixture.split('(async()=>{', 1)[0] + r"""
 (async()=>{
   assert.deepEqual(await confirm(fixture(false).bound),saved);
+  for(const status of [403,404,200]) {
+    const denied=fixture(false,false,false,status);
+    await assert.rejects(()=>confirm(denied.bound),new RegExp('HTTP '+status));
+    assert.deepEqual(denied.events.slice(-3),['close-download','unlisten','close']);
+    assert.equal(denied.originalMutations(),0);
+  }
   const path=saved.sections[0].url;
   saved.sections[0].url=path.replace('/posts/353/','/posts/150/');
   await assert.rejects(()=>confirm(fixture(false).bound),/Invalid section origin\/post\/path/);
