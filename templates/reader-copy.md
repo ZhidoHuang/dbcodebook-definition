@@ -29,7 +29,7 @@ topic_kind: standard
 
 示例中的 result 表示最终输出。实际主题若不单独输出该节点，应改用 component。普通分支树用缩进列表表达层级，取值、范围及单位用 meta，时期用 period。程序生成连线及标记的外层括号。
 
-result 名称填写核对后的方案 `display_name`，生成时按[全文术语顺序](../references/rules/stages/03-copy.md#通用表达)显示。按已确认的 `approved_analysis_vars` 核对树中结果首次出现的顺序；Criteria、概览、详情及导出表沿用这份顺序。重复引用不增加变量。完整约定见[最终变量名称与展示顺序](../references/rules/stages/01-source-plan.md#最终变量名称与展示顺序)。
+result 名称取自方案 `display_name`，分支中可按[关系树写法](../references/rules/copy/tree.md#关系树)省略上级结果已写明的前缀。生成时按[全文术语顺序](../references/rules/stages/03-copy.md#通用表达)显示。按已确认的 `approved_analysis_vars` 核对树中结果首次出现的顺序；Criteria、概览、详情及导出表沿用这份顺序。重复引用不增加变量。完整约定见[最终变量名称与展示顺序](../references/rules/stages/01-source-plan.md#最终变量名称与展示顺序)。
 
 **一、主题为根**
 

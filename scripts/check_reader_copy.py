@@ -311,8 +311,9 @@ def check_tree_result_order(summary, variables, display_names, *, require_explic
 
     nodes = []
     unit_metadata = []
+    ancestor_names = []
     has_tree = False
-    for block in summary_blocks(summary):
+    for block in summary_blocks(summary, include_ancestors=require_explicit):
         if block["type"] != "code_tree":
             continue
         has_tree = True
@@ -341,6 +342,8 @@ def check_tree_result_order(summary, variables, display_names, *, require_explic
                 meta += "（无单位）"  # Explicit input declaration, omitted from the rendered tree.
             nodes.append((node.text(), meta, node.attrs.get("data-tree-variable")))
             unit_metadata.append(unit_meta)
+            paths = block.get("result_ancestors")
+            ancestor_names.append(paths[result_position] if paths else ())
             result_position += 1
     if not has_tree:
         if require_explicit:
@@ -360,9 +363,12 @@ def check_tree_result_order(summary, variables, display_names, *, require_explic
         if actual != list(variables):
             raise ValueError(f"关系树最终变量或顺序不一致：树={actual}，定义={list(variables)}")
         if require_explicit:
-            for label, meta, variable in nodes:
+            for (label, meta, variable), ancestors in zip(nodes, ancestor_names):
                 confirmed = display_names.get(variable)
-                if not isinstance(confirmed, str) or identity_text(label) != identity_text(confirmed):
+                # Only a displayed result on this path can supply an omitted prefix.
+                names = {identity_text(label)}
+                names.update(identity_text(prefix + label) for prefix in ancestors)
+                if not isinstance(confirmed, str) or identity_text(confirmed) not in names:
                     raise ValueError(f"关系树/{variable} 显示名与已确认 display_name 不一致：树={label}，方案={confirmed}")
                 values = re.findall(r"[（(]([^（）()]+)[）)]", meta)
                 if not any(value.strip() for value in values):
@@ -401,6 +407,9 @@ def check_tree_result_order(summary, variables, display_names, *, require_explic
     return {"scope": "marked_results", "variables": actual, "references": len(nodes) - len(actual)}
 
 
+TREE_ROLE = re.compile(r'\[\[([a-z]+):((?:\[[^\[\]\n]*\]|[^\[\]\n])+)\]\]')
+
+
 def semantic_tree(text):
     """Explicit roles only; connectors are syntax, never inferred result names."""
     roles = {"result", "component", "relation", "meta"}
@@ -418,7 +427,7 @@ def semantic_tree(text):
         else:
             pieces.append(re.sub(r'([│├└─┐┘┬┤→←]+)', r'<span data-tree-role="connector">\1</span>', escape(value)))
     offset = 0
-    for match in re.finditer(r'\[\[([a-z]+):((?:\[[^\[\]\n]*\]|[^\[\]\n])+)\]\]', text):
+    for match in TREE_ROLE.finditer(text):
         add(text[offset:match.start()])
         if match[1] not in roles:
             raise ValueError('未知关系树角色：' + match[1])
@@ -433,7 +442,7 @@ def semantic_tree(text):
     return block
 
 
-def outline_tree(text):
+def outline_tree(text, *, include_ancestors=False):
     """Generate branch connectors from an indented outline, preserving content."""
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     if not lines or lines[0].startswith((" ", "\t", "- ")):
@@ -490,12 +499,25 @@ def outline_tree(text):
         r"\[\[result:[^\[\]\n]+\]\][ \t]*" + unitless, marked)]
     marked = re.sub(r"[ \t]*" + unitless, "", marked)
     block = semantic_tree(marked)
+    if include_ancestors:
+        # Use the outline, never the rendered connectors. A line with multiple
+        # results has no unambiguous parent name to pass on to its children.
+        paths, stack = [], []
+        for depth, content in [(-1, line) for line in headers] + nodes:
+            if depth >= 0:
+                del stack[depth + 1:]
+            labels = [value.partition("|")[2] for role, value in TREE_ROLE.findall(content)
+                      if role == "result"]
+            paths.extend(tuple(p for p in stack if p) for _ in labels)
+            if depth >= 0 or not stack:
+                stack.append(labels[0] if len(labels) == 1 else None)
+        block["result_ancestors"] = paths
     if positions:
         block["unitless_result_positions"] = positions
     return block
 
 
-def summary_blocks(text):
+def summary_blocks(text, *, include_ancestors=False):
     """Parse prose and literal trees once; renderers must not reinterpret fences."""
     lines = str(text).splitlines()
     blocks, prose = [], []
@@ -520,7 +542,9 @@ def summary_blocks(text):
                 raise ValueError("摘要代码树缺少结束围栏")
             if not any(x.strip() for x in body):
                 raise ValueError("摘要代码树不能为空")
-            block = (outline_tree if fence[2] == "tree" else semantic_tree)("\n".join(body))
+            content = "\n".join(body)
+            block = (outline_tree(content, include_ancestors=include_ancestors)
+                     if fence[2] == "tree" else semantic_tree(content))
             if fence[3]:
                 block['label'] = fence[3].strip()
             blocks.append(block)

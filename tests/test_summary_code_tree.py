@@ -64,6 +64,42 @@ rejects(lambda: check_tree_result_order(bound_tree.replace('JY_glucose_mmol.l|',
 rejects(lambda: summary_blocks(bound_tree.replace('JY_glucose_mmol.l|葡萄糖', 'bad name|葡萄糖')), '有效变量名')
 rejects(lambda: summary_blocks(bound_tree.replace('JY_glucose_mmol.l|葡萄糖', 'JY_glucose_mmol.l| ')), '非空显示名')
 
+# Only an explicit ancestor in the same outline can supply a result prefix.
+short_tree = """~~~tree
+生物学年龄
+- [[result:A|模型甲]] [[meta:岁]]
+  - [[result:A_diff|差值]] [[meta:岁]]
+    - [[result:A_flag|是否偏高]] [[meta:0/1]]
+- [[result:B|模型乙]] [[meta:岁]]
+  - [[result:B_diff|差值]] [[meta:岁]]
+~~~"""
+full_names = dict(A="模型甲", A_diff="模型甲 差值", A_flag="模型甲是否偏高", B="模型乙", B_diff="模型乙差值")
+
+
+def strict_tree(text, labels=full_names):
+    return check_tree_result_order(text, list(labels), labels, require_explicit=True,
+                                   result_spec={"A_diff": {"unit": "岁"}})
+
+
+assert strict_tree(short_tree)["variables"] == list(full_names)
+assert strict_tree(short_tree.replace("A_diff|差值", "A_diff|模型甲 差值"))
+assert "result_ancestors" not in summary_blocks(short_tree)[0]
+rejects(lambda: strict_tree(short_tree, {**full_names, "B_diff": "模型甲差值"}), "显示名")
+rejects(lambda: strict_tree(short_tree.replace("A_diff|差值", "A_diff|偏差")), "显示名")
+rejects(lambda: strict_tree(short_tree.replace("差值]] [[meta:岁", "差值]] [[meta:天")), "单位")
+rejects(lambda: strict_tree(short_tree.replace("  - [[result:B_diff", "- [[result:B_diff")), "显示名")
+legacy = short_tree.replace("~~~tree", "~~~text").replace("meta:岁", "meta:（岁）")
+rejects(lambda: strict_tree(legacy), "显示名")
+root_tree = """~~~tree
+[[result:A|模型甲]] [[meta:岁]]
+[[relation:计算说明]]
+- [[result:A_diff|差值]] [[meta:岁]]
+~~~"""
+two_names = {key: full_names[key] for key in ("A", "A_diff")}
+assert strict_tree(root_tree, two_names)
+rejects(lambda: strict_tree(root_tree + "\n~~~tree\n其他主题\n- [[result:A_diff|差值]] [[meta:岁]]\n~~~",
+                            two_names), "显示名")
+
 with tempfile.TemporaryDirectory() as temp:
     folder = Path(temp)
     original = (ROOT / "tests/fixtures/writing-inputs/reader-copy.md").read_text(encoding="utf-8")
