@@ -97,6 +97,13 @@ root_tree = """~~~tree
 ~~~"""
 two_names = {key: full_names[key] for key in ("A", "A_diff")}
 assert strict_tree(root_tree, two_names)
+# A model prefix can precede different measures on the same branch.
+age_tree = root_tree.replace("A|模型甲", "A|8 项 KDM 生物学年龄").replace("A_diff|差值", "A_diff|年龄差")
+age_names = dict(A="8 项 KDM 生物学年龄", A_diff="8 项 KDM 年龄差")
+assert strict_tree(age_tree, age_names)
+for wrong_name in ("12 项 KDM 年龄差", "8 项 PD 年龄差", "8 项 年龄差", "8 项 KDM 衰老加速值"):
+    rejects(lambda: strict_tree(age_tree, {**age_names, "A_diff": wrong_name}), "显示名")
+rejects(lambda: strict_tree(age_tree.replace("年龄差]] [[meta:岁", "年龄差]] [[meta:天"), age_names), "单位")
 rejects(lambda: strict_tree(root_tree + "\n~~~tree\n其他主题\n- [[result:A_diff|差值]] [[meta:岁]]\n~~~",
                             two_names), "显示名")
 

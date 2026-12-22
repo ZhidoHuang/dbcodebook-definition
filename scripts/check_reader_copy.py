@@ -367,7 +367,13 @@ def check_tree_result_order(summary, variables, display_names, *, require_explic
                 confirmed = display_names.get(variable)
                 # Only a displayed result on this path can supply an omitted prefix.
                 names = {identity_text(label)}
-                names.update(identity_text(prefix + label) for prefix in ancestors)
+                for parent in ancestors:
+                    names.add(identity_text(parent + label))
+                    # A shared model can qualify two different measures, e.g.
+                    # “8 项 KDM 生物学年龄” and “8 项 KDM 年龄差”.
+                    parts = parent.rsplit(maxsplit=1)
+                    if len(parts) == 2 and isinstance(confirmed, str) and confirmed.startswith(parts[0] + " "):
+                        names.add(identity_text(parts[0] + label))
                 if not isinstance(confirmed, str) or identity_text(confirmed) not in names:
                     raise ValueError(f"关系树/{variable} 显示名与已确认 display_name 不一致：树={label}，方案={confirmed}")
                 values = re.findall(r"[（(]([^（）()]+)[）)]", meta)
