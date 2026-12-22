@@ -25,6 +25,8 @@
 
 受限数据及上述契约以外的来源未接入。其他设备的网页来源探索仍需实际验证。
 
+使用[食品描述与配方参照表](profile.md#食品描述与配方参照表)时，按实际所选来源分别用 `read.csv()` 读取原文件。用网站完整字段名选择，分析中使用对应别名。先区分来源版本与同码配方，核实成分行和重量单位，再关联食品明细。配方表不按 SEQN 连接。
+
 食品参照表分别直接读取`raw_data_MPED_FOOD.csv`、`raw_data_CNPP_FRUIT.csv`或`raw_data_CNPP_ADDENDUM.csv`。按版本及食品键匹配，无 SEQN。FPED 食物明细直接读取`raw_data_FPED_DR1IFF.csv`或`raw_data_FPED_DR2IFF.csv`，同日按人、周期和食物行号连接，核对食品码。原始文件和版本保留，汇总后再接入个人表。
 
 FPED个人日总量分别直接读取`raw_data_FPED_DR1TOT.csv`、`raw_data_FPED_DR2TOT.csv`，默认按`read.csv()`读取，确有类型保真或匹配需要时指定身份列类型；不要机械要求SEQN字符读取而制造普通表小数文本与FPED整数文本的失配。`DOC_FILE`、`SOURCE_VERSION`可按字符保留。先通过[FPED文件契约](profile.md#fped个人日总量)检查来源版本及唯一性，再按人期键一对一接入，不经过明细汇总。完整成果范围须列出两张实际使用的原始CSV，原包与原行保持不变。

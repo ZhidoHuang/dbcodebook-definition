@@ -159,7 +159,8 @@ async (page, action, mode) => {
     })), action.database);
     const expectedRows = scoped || rawColumns || nhisExact ? action.selected : action.input_text.split('\n').map(line => {
       const [identity, alias] = line.split('=');
-      const match = identity.match(/^([^()\s]+)\s+\((.+)\)$/);
+      const match = identity.match(/^([^()\s]+)\s+\((.+)\)$/) ||
+        identity.match(/^([^()\s]+(?: [^()\s]+)*)\s+\((TSF_Rechead|TSF_Recing)\)$/);
       return {variable: match[1], file: match[2].trim(), alias};
     });
     const key = row => JSON.stringify([row.variable, row.file, row.alias,

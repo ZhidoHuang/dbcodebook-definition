@@ -52,10 +52,67 @@ class NhanesAdapterTests(unittest.TestCase):
             action = build_action(f'X ({source})=x','http://localhost:8000/home/')
             action['database'] = 'nhanes'
             self.assertIn('data-source-type',browser_code(action,'select'))
-        for source in ('FNDDS_MainFoodDesc','FNDDS_FNDDSIngred','FPED_DR3IFF','DRXFCD'):
+        for source in ('FNDDS_AddFoodDesc','TSF_Moding','FPED_DR3IFF','DRXFCD'):
             action = build_action(f'X ({source})=x','http://localhost:8000/home/')
             action['database'] = 'nhanes'
             with self.assertRaises(ValueError): browser_code(action,'select')
+
+    def test_food_recipe_tables(self):
+        from nhanes_export_contract import RECIPE_TABLES
+        from prepare_source_selection import parse_selection
+        self.assertEqual(set(RECIPE_TABLES), {'TSF_Rechead','TSF_Recing','FNDDS_MainFoodDesc',
+            'FNDDS_SRLinks','FNDDS_MoistNFatAdjust','FNDDS_FNDDSIngred','FNDDS_MoistAdjust'})
+        for wrong in ('Space Here (DR1IFF)=x', 'Gram Weight (TSF_Moding)=x', 'Bad Name (FNDDS_SRLinks)=x'):
+            with self.assertRaises(ValueError):
+                parse_selection(wrong)
+        for source,(keys,foreign,docs) in RECIPE_TABLES.items():
+            filename=f'raw_data_{source}.csv'
+            identity=f'{keys[0]} ({source})'
+            action=build_action(identity+'=food','http://localhost:8000/home/')
+            action['database']='nhanes'
+            self.assertIn('data-source-type',browser_code(action,'select'))
+            book=[['Variable','File type','newname'],[identity,'noID','food']]
+            self.write('raw_codebook.csv',book)
+            header=['RowIndex','DOC_FILE','SOURCE_VERSION','food',*keys[1:],*foreign]
+            dates={'Start Date':'1/01/1994','End Date':'11/30/1998'}
+            data=[]
+            for version,doc in docs.items():
+                row=[len(data)+1,doc,version,'11111000',*[dates.get(k,1) for k in keys[1:]+foreign]]
+                data.append(row)
+                if 'Seq_num' in keys or 'Ingredient Sequence Number' in keys:
+                    second=row.copy()
+                    second[0]+=1
+                    second[2+len(keys)]=2
+                    data.append(second)
+            self.write(filename,[header,*data])
+            facts=validate_package(self.root,[filename],['food'])['files'][filename]
+            self.assertEqual(facts['keys'],['SOURCE_VERSION','food',*keys[1:]])
+            self.assertEqual(set(facts['keys_by_version']),set(docs))
+            self.assertEqual(facts['rows'],len(data))
+            bad=[[1,'other',*data[0][2:]], [1,data[0][1],'1900-1901',*data[0][3:]],
+                 [1,*data[0][1:3],'invalid',*data[0][4:]]]
+            if 'Start Date' in keys:
+                bad.append([*data[0][:4],'02/30/1998',*data[0][5:]])
+            if 'End Date' in keys:
+                bad.append([*data[0][:5],'01/01/1993',*data[0][6:]])
+            for row in bad:
+                self.write(filename,[header,row])
+                with self.assertRaises(ValueError):
+                    validate_package(self.root,[filename],['food'])
+            dup=[2,*data[0][1:3],'11111000.0',*data[0][4:]]
+            if 'Start Date' in keys:
+                dup[4]='01/01/1994'
+            if foreign:
+                dup[-1]='99'
+            self.write(filename,[header,data[0],dup])
+            with self.assertRaises(ValueError):
+                validate_package(self.root,[filename],['food'])
+        self.write('raw_codebook.csv',[['Variable','File type','newname'],
+            ['Gram Weight (TSF_Recing)','noID','wt']])
+        self.write('raw_data_TSF_Recing.csv',[
+            ['RowIndex','DOC_FILE','SOURCE_VERSION','Survey Code','Start Date','End Date','Ingredient Sequence Number','wt'],
+            [1,'Recing','1994-1998','11111000','01/01/1994','11/30/1998',1,73.5]])
+        validate_package(self.root,['raw_data_TSF_Recing.csv'],['wt'])
 
     def test_food_references_have_version_specific_keys(self):
         from nhanes_export_contract import REFERENCE_RELEASES

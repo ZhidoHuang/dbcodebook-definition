@@ -1,5 +1,6 @@
 """Validate ordinary NHANES records and explicit person-level repeated files."""
 import csv
+from datetime import datetime
 import io
 import json
 import re
@@ -20,8 +21,31 @@ REFERENCE_RELEASES = {
                    'cnppmyp_v1nhanes0304_wjfrt': '2003-2004'},
     'CNPP_ADDENDUM': {'cnpp-mped2point0b-addendum': '2.0B'},
 }
+# Food composition references use their own release identities, not person-period keys.
+_FNDDS_OLD = ('2001-2002', '2003-2004', '2005-2006', '2007-2008', '2009-2010', '2011-2012', '2013-2014')
+_FNDDS_NEW = ('2015-2016', '2017-2018', '2019-2020', '2021-2023')
+
+
+def _documents(name, versions):
+    return {version: name if version in _FNDDS_OLD[:2] else name.lower() for version in versions}
+
+
+# Columns appended automatically by the site. Foreign keys are not part of row identity.
+RECIPE_TABLES = {
+    'TSF_Rechead': (('Survey Code', 'Start Date'), (), {'1994-1998': 'Rechead'}),
+    'TSF_Recing': (('Survey Code', 'Start Date', 'End Date', 'Ingredient Sequence Number'),
+                   (), {'1994-1998': 'Recing'}),
+    'FNDDS_MainFoodDesc': (('Food_code',), (), _documents('MainFoodDesc', _FNDDS_OLD + _FNDDS_NEW)),
+    'FNDDS_SRLinks': (('Food_code', 'Seq_num'), ('Portion_code', 'SR_code', 'Retention_code'),
+                      _documents('FNDDSSRLinks', _FNDDS_OLD)),
+    'FNDDS_MoistNFatAdjust': (('Food_code',), (), _documents('MoistNFatAdjust', _FNDDS_OLD)),
+    'FNDDS_FNDDSIngred': (('Food_code', 'Seq_num'), ('Portion_code', 'Ingredient_code', 'Retention_code'),
+                          _documents('FNDDSIngred', _FNDDS_NEW)),
+    'FNDDS_MoistAdjust': (('Food_code',), (), _documents('MoistAdjust', _FNDDS_NEW)),
+}
+REFERENCE_SOURCES = frozenset(REFERENCE_RELEASES) | frozenset(RECIPE_TABLES)
 SUPPORTED_SOURCES = (FOOD_RECORD_SOURCES | REPEATED_SOURCES | PERSON_DAILY_SOURCES |
-                     FPED_LINES | set(REFERENCE_RELEASES) | {SOURCE_TYPE})
+                     FPED_LINES | REFERENCE_SOURCES | {SOURCE_TYPE})
 # Verified against the website companion registry; source version is not always YEAR.
 FPED_RELEASES = {'FPED_DR1TOT': {'fped_dr1tot_0506': {'source_version': '2005-2006', 'year': '2005-2006'},
                  'fped_dr1tot_0708': {'source_version': '2007-2008', 'year': '2007-2008'},
@@ -85,16 +109,21 @@ def document_period(source, document):
     return period
 
 
+def recipe_identity(identity):
+    """Historical TSF field names contain spaces, unlike the other NHANES families."""
+    return re.fullmatch(r'([^()\s]+(?: [^()\s]+)*)\s+\((TSF_Rechead|TSF_Recing)\)', identity)
+
+
 def require_source_types(rows):
     for row in rows:
-        match = re.fullmatch(r'([^()\s]+)\s+\((.+)\)', row['identity'])
+        match = re.fullmatch(r'([^()\s]+)\s+\((.+)\)', row['identity']) or recipe_identity(row['identity'])
         if not match or match[2] not in SUPPORTED_SOURCES:
             raise ValueError('Unsupported NHANES source: ' + row['identity'])
 
 
 def _source(row):
     variable = row['Variable'].strip()
-    match = re.fullmatch(r'([^()\s]+)\s+\((.+)\)', variable)
+    match = re.fullmatch(r'([^()\s]+)\s+\((.+)\)', variable) or recipe_identity(variable)
     if match:
         variable, source = match.groups()
     else:
@@ -102,7 +131,7 @@ def _source(row):
     if not variable or source not in SUPPORTED_SOURCES:
         raise ValueError('NHANES source identity is unsupported: ' + row['Variable'])
     expected_type = 'uniqID' if source == SOURCE_TYPE or source in PERSON_DAILY_SOURCES else 'reID'
-    if source in REFERENCE_RELEASES:
+    if source in REFERENCE_SOURCES:
         expected_type = 'noID'
     if row['File type'] != expected_type:
         raise ValueError('NHANES dictionary File type differs from its source identity')
@@ -126,9 +155,13 @@ def _food_key(value, field, number):
 
 
 def _validate_companion(path, source, selected, names):
-    lookup = source in REFERENCE_RELEASES
+    recipe = RECIPE_TABLES.get(source)
+    lookup = source in REFERENCE_SOURCES
     prefix = ['RowIndex', 'DOC_FILE', 'SOURCE_VERSION']
-    if lookup:
+    if recipe:
+        primary, foreign, documents_by_version = recipe
+        fields = primary + foreign
+    elif lookup:
         fields = ['FOODCODE', 'MODCODE']
     else:
         day = source[-4]
@@ -148,7 +181,22 @@ def _validate_companion(path, source, selected, names):
                 raise ValueError(f'Invalid companion row at {path.name}:{n}')
             doc, version = row['DOC_FILE'], row['SOURCE_VERSION']
             documents.add(doc)
-            if lookup:
+            if recipe:
+                if documents_by_version.get(version) != doc:
+                    raise ValueError(f'Invalid {source} document or version at row {n}')
+                parts = []
+                for field, alias in zip(primary, aliases):
+                    value = row[alias]
+                    if field in ('Start Date', 'End Date'):
+                        stamp = datetime.strptime(value, '%m/%d/%Y').date()
+                        if field == 'End Date' and stamp < parts[1]:
+                            raise ValueError(f'Reversed TSF date range at row {n}')
+                        parts.append(stamp)
+                    else:
+                        parts.append(_food_key(value, field, n))
+                key = (version, *parts)
+                periods.add(version)
+            elif lookup:
                 if REFERENCE_RELEASES[source].get(doc) != version:
                     raise ValueError('Food reference document/version mismatch')
                 code, mod = (row[k] for k in aliases)
@@ -176,7 +224,11 @@ def _validate_companion(path, source, selected, names):
         raise ValueError('Empty companion export: ' + path.name)
     facts = dict(rows=len(seen), header=header, source_type=source, source_documents=sorted(documents),
                  provenance_columns=prefix[:3], periods=sorted(periods))
-    if lookup:
+    if recipe:
+        key_aliases = aliases[:len(primary)]
+        facts.update(record_unit='food_reference', keys=['SOURCE_VERSION', *key_aliases],
+                     keys_by_version={v: key_aliases for v in sorted(periods)})
+    elif lookup:
         facts.update(record_unit='food_reference', keys=['SOURCE_VERSION', *aliases],
                      keys_by_version={v: aliases[:1] if source == 'CNPP_FRUIT' and v != '2003-2004'
                                       else aliases for v in sorted(periods)})
@@ -203,7 +255,7 @@ def validate_package(root, members, aliases):
     for row in rows:
         source = _source(row)
         original = row['Variable'].split(' (', 1)[0]
-        if source in FOOD_RECORD_SOURCES | FPED_LINES | set(REFERENCE_RELEASES) and original in renames.setdefault(source, {}):
+        if source in FOOD_RECORD_SOURCES | FPED_LINES | REFERENCE_SOURCES and original in renames.setdefault(source, {}):
             raise ValueError('Duplicate NHANES dictionary source identity')
         renames.setdefault(source, {})[original] = row['newname']
         groups.setdefault(source, []).append(row['newname'])
@@ -212,7 +264,7 @@ def validate_package(root, members, aliases):
         raise ValueError('NHANES data files differ from selected source types')
     facts = {}
     for filename, source in expected.items():
-        if source in REFERENCE_RELEASES or source in FPED_LINES:
+        if source in REFERENCE_SOURCES or source in FPED_LINES:
             facts[filename] = _validate_companion(root / filename, source, groups[source], renames[source])
             continue
         daily = source in PERSON_DAILY_SOURCES

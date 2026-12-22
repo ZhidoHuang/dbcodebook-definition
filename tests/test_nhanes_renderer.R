@@ -61,7 +61,11 @@ food_base <- c('dt <- read.csv("raw_data.csv")', 'name_z <- read.csv("raw_codebo
 for (family in c("DRXIFF", "DR1IFF", "DR2IFF", "MPED_FOOD", "CNPP_FRUIT", "CNPP_ADDENDUM", "FPED_DR1IFF", "FPED_DR2IFF")) {
   check_public_raw_reads(c(food_base, sprintf('food <- read.csv("raw_data_%s.csv")', family)), "NHANES")
 }
-for (family in c("FNDDS_MainFoodDesc", "FNDDS_FNDDSIngred", "FPED_DR3IFF", "MPED_UNKNOWN", "CNPP_UNKNOWN", "DRXFCD")) {
+for (family in c("TSF_Rechead", "TSF_Recing", "FNDDS_MainFoodDesc", "FNDDS_SRLinks",
+                 "FNDDS_MoistNFatAdjust", "FNDDS_FNDDSIngred", "FNDDS_MoistAdjust")) {
+  check_public_raw_reads(c(food_base, sprintf('recipe <- read.csv("raw_data_%s.csv")', family)), "NHANES")
+}
+for (family in c("TSF_Moding", "FNDDS_AddFoodDesc", "FPED_DR3IFF", "MPED_UNKNOWN", "CNPP_UNKNOWN", "DRXFCD")) {
   reject(check_public_raw_reads(c(food_base, sprintf('food <- read.csv("raw_data_%s.csv")', family)), "NHANES"))
 }
 reject(check_public_raw_reads(c(food_base,

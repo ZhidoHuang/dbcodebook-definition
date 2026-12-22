@@ -1,7 +1,7 @@
 # NHANES 数据库差异
 
 - 网站入口为 `/home/`，不与 NHANES III、Harmonized 或 KNHANES 混用。
-- 来源身份为 `Variable` 与 `数据源类型`。选择接口支持“常规(唯一SEQN)”、`PAQIAF` 活动明细、`RXQ_RX` 处方明细、`DRXIFF`、`DR1IFF`、`DR2IFF` 食物明细、`FPED_DR1TOT`、`FPED_DR2TOT` 个人日总量，以及下表列出的 FPED 明细和 MPED、CNPP 参照表。同名变量不能跨数据源类型替换。
+- 来源身份为 `Variable` 与 `数据源类型`。选择接口支持“常规(唯一SEQN)”、`PAQIAF` 活动明细、`RXQ_RX` 处方明细、`DRXIFF`、`DR1IFF`、`DR2IFF` 食物明细、`FPED_DR1TOT`、`FPED_DR2TOT` 个人日总量，以及下表列出的 FPED 明细和 MPED、CNPP、TSF、FNDDS 参照表。同名变量不能跨数据源类型替换。
 - 普通来源导出 `raw_data.csv` 和 `raw_codebook.csv`。默认列 `SEQN`、`YEAR` 不作为业务变量重复选择。
 - 在公开 R 中保留 `SEQN`、`YEAR`，按[执行差异](workflow.md)处理各来源的读取类型。最终长表按这两列检查唯一性；同一 SEQN 在不同周期不自动合并。
 - `YEAR` 保留原周期字符串，例如 `2017-2018`。重叠周期仍分别保留；是否选用或排除某个周期由已确定的主题方案决定。
@@ -31,7 +31,7 @@
 
 DR1IFF/DR2IFF的食物码和行号由网站默认附带，但不是SEQN/YEAR这类记录身份元数据。实际用于定义、食品码匹配或来源追溯的食物码及行号仍须显式选择，写入来源记录、字典和来源计数。网站将已选默认键按其别名改名并保留在默认列位置，契约按来源字典核对，不重复追加。DRXIFF不默认附带食物码，实际使用的`DRDIFDCD`须显式选择。未用于定义的默认附带字段不计入业务来源。
 
-食物明细先按主题方案汇总，再检查SEQN+YEAR唯一并接入个人主表；不以RowIndex跨文件连接，不因缺少食物行而自动补0。此接口不开放 FNDDS、DRXFCD。
+食物明细先按主题方案汇总，再检查SEQN+YEAR唯一并接入个人主表；不以RowIndex跨文件连接，不因缺少食物行而自动补0。食品描述和配方按下文参照表核对。该明细接口不含 DRXFCD。
 
 ## 食品参照表与 FPED 食物明细
 
@@ -43,6 +43,22 @@ DR1IFF/DR2IFF的食物码和行号由网站默认附带，但不是SEQN/YEAR这�
 | CNPP_FRUIT | noID，1999–2000 和 2001–2002 只用 FOODCODE，MODCODE 为空。2003–2004 使用双键 |
 | CNPP_ADDENDUM | noID，2.0B 为版本号，按 FOODCODE、MODCODE 取值，不是受访者调查年 |
 | FPED_DR1IFF / FPED_DR2IFF | reID，依次附带 YEAR、SEQN、当日行号、食品码和修改码。核对与当日总量相同的版本及调查周期映射，SEQN、YEAR、当日行号联合唯一 |
+
+## 食品描述与配方参照表
+
+以下七张表为 noID。文件名为 `raw_data_<来源>.csv`，首列依次为 RowIndex、DOC_FILE、SOURCE_VERSION。主键只在同一来源版本内唯一。网站默认附带的关联码保留原位置，选中时按字典别名核对。
+
+| 来源 | 发布版本 | 版本内主键 |
+| --- | --- | --- |
+| TSF_Rechead | 1994–1998 | Survey Code、Start Date |
+| TSF_Recing | 1994–1998 | Survey Code、Start Date、End Date、Ingredient Sequence Number |
+| FNDDS_MainFoodDesc | 2001–2002 至 2021–2023 | Food_code |
+| FNDDS_SRLinks | 2001–2002 至 2013–2014 | Food_code、Seq_num |
+| FNDDS_MoistNFatAdjust | 2001–2002 至 2013–2014 | Food_code |
+| FNDDS_FNDDSIngred | 2015–2016 至 2021–2023 | Food_code、Seq_num |
+| FNDDS_MoistAdjust | 2015–2016 至 2021–2023 | Food_code |
+
+TSF 字段名保留内部空格，例如 `Gram Weight (TSF_Recing)=recipe_g`。适用于 1999–2000 年的 TSF 仍保留历史版本和起止日期。FNDDS 2017–2018、2019–2020 为两个发布版本，不能将 2017–2020 合并调查的同一食品记录连接到两份配方后重复累计。食品版本、调查周期的对应与冲突处理在主题方案中核实。
 
 ## FPED个人日总量
 

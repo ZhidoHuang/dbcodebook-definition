@@ -8,6 +8,14 @@ import re
 from skill_config import load_config, database_url
 
 
+def _selection_identity(identity):
+    match = re.fullmatch(r'([^()\s]+)\s+\((.+)\)', identity)
+    if match:
+        return match
+    from nhanes_export_contract import recipe_identity
+    return recipe_identity(identity)
+
+
 def parse_selection(text):
     rows, identities, aliases = [], set(), set()
     for item in re.split(r'[\n,]', text):
@@ -17,7 +25,7 @@ def parse_selection(text):
         if item.count('=') != 1:
             raise ValueError('Each source must be full Variable (File)=alias')
         identity, alias = (part.strip() for part in item.split('='))
-        match = re.fullmatch(r'([^()\s]+)\s+\((.+)\)', identity)
+        match = _selection_identity(identity)
         if not match or not match[2].strip():
             raise ValueError('Missing full source identity: ' + identity)
         if not alias or any(ord(char) < 32 for char in alias):
@@ -70,7 +78,7 @@ def build_record_action(record, url):
             if len(rows) != 1:
                 raise ValueError('Each source entry must contain exactly one identity and alias')
             row = rows[0]
-            match = re.fullmatch(r'([^()\s]+)\s+\((.+)\)', row['identity'])
+            match = _selection_identity(row['identity'])
             key = (match[1], match[2].strip())
             name = row['alias']
             if key in sources and sources[key] != name:
